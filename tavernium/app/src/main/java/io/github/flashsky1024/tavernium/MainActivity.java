@@ -219,6 +219,29 @@ public class MainActivity extends Activity {
     /** 首次检测完成后置位，避免页面每次刷新都刷新日志。 */
     private boolean loginModeProbed = false;
 
+    /**
+     * 已经提示过 Passkey 不可用的站点。
+     *
+     * <p>WebView 里 WebAuthn 要以应用身份参与（origin 是 apk-key-hash），
+     * Cloudflare Access 这类第三方 RP 不认，assetlinks.json 也不由我们掌握，
+     * 所以服务端只会拒绝。能做的只有把页面自己那句"不支持"翻译成人话，
+     * 并指到备选登录方式；每个站点提示一次，别反复弹。</p>
+     */
+    private final Set<String> passkeyWarnedHosts = new HashSet<String>();
+
+    /**
+     * 只读页面文本，判断是不是页面自己已经声明了"不支持 Passkey"。
+     *
+     * <p>不做能力探测：WebView 里 PublicKeyCredential 对象通常存在，
+     * isUserVerifyingPlatformAuthenticatorAvailable() 却为 false，
+     * 各家判断逻辑不一致。页面既然已经把结论写在屏幕上，直接读它更准。</p>
+     */
+    private static final String PASSKEY_HINT_JS =
+            "(function(){try{var t=(document.body&&document.body.innerText)||'';"
+                    + "var p=/passkey|通行密钥|安全密钥/i.test(t);"
+                    + "var u=/not support|doesn.t support|不支持|无法使用|不可用/i.test(t);"
+                    + "return p&&u?'1':'0';}catch(e){return '0';}})()";
+
     private int injectFailStreak = 0;
     private volatile boolean injectDisabled = false;
     private static final int INJECT_FAIL_LIMIT = 3;
@@ -500,7 +523,8 @@ public class MainActivity extends Activity {
                 .setMessage("• 主菜单拆出「网络与账号」「显示设置」两页，服务器、登录都在第一页\n"
                         + "• 高级设置改名为「更新、调试与其他设置」，更新渠道与检查更新在这里\n"
                         + "• 新增站外链接开关，可改为在应用内打开\n"
-                        + "• 同站子域不再外跳，云酒馆这类主域与租户分域部署也能在壳内登录\n\n"
+                        + "• 同站子域不再外跳，云酒馆这类主域与租户分域部署也能在壳内登录\n"
+                        + "• Cloudflare Access 提示不支持 Passkey 时，会说明原因并指向其他登录方式\n\n"
                         + "找不到某项时，先看「网络与账号」和「显示设置」，其余都在最后一个入口里。")
                 .setPositiveButton("知道了", null)
                 .setNeutralButton("查看指引", new DialogInterface.OnClickListener() {
@@ -1614,6 +1638,125 @@ public class MainActivity extends Activity {
         }
     }
 
+    /**
+     * 页面自己写着"不支持 Passkey"时，说清楚原因并指到备选登录方式。
+     *
+     * <p>WebView 里的 WebAuthn 需要应用与 RP 域名双向关联（assetlinks.json），
+     * 第三方站点不会为我们的签名做声明，所以 Passkey 在应用内没有可用路径——
+     * 这不是配置问题，改 UA 或开开关都绕不过去。用户卡在这一屏时最需要的是
+     * "怎么回事"和"下一步点哪"，而不是一句英文的 not supported。</p>
+     *
+     * <p>只对登录域名生效：普通页面里同时出现 passkey 和不支持，多半是文档。
+     * 延迟一秒再读，给 SPA 留出渲染时间。</p>
+     */
+    private void maybeWarnUnsupportedPasskey(WebView view, String url) {
+        if (view == null || url == null || !url.startsWith("https://")) {
+            return;
+        }
+        if (!UrlKit.isLoginHost(url, this.loginHosts)) {
+            return;
+        }
+        String host;
+        try {
+            host = Uri.parse(url).getHost();
+        } catch (Exception e) {
+            return;
+        }
+        if (host == null || host.isEmpty() || this.passkeyWarnedHosts.contains(host)) {
+            return;
+        }
+        final WebView target = view;
+        final String pageHost = host;
+        Runnable probe = new Runnable() {
+            @Override
+            public void run() {
+                probePasskeyHint(target, pageHost);
+            }
+        };
+        // 两次：慢网或 SPA 在首次检查时还没把提示渲染出来，第二次补上
+        this.handler.postDelayed(probe, 1200L);
+        this.handler.postDelayed(probe, 3200L);
+    }
+
+    private void probePasskeyHint(WebView target, String pageHost) {
+        if (isFinishing() || isDestroyed() || this.passkeyWarnedHosts.contains(pageHost)) {
+            return;
+        }
+        String now = target.getUrl();
+        if (now == null || !now.contains(pageHost)) {
+            return;
+        }
+        try {
+            target.evaluateJavascript(PASSKEY_HINT_JS, new ValueCallback<String>() {
+                @Override
+                public void onReceiveValue(String value) {
+                    // evaluateJavascript 回传的是 JSON 字面量，字符串会带引号
+                    if (!"\"1\"".equals(value) || passkeyWarnedHosts.contains(pageHost)) {
+                        return;
+                    }
+                    passkeyWarnedHosts.add(pageHost);
+                    PerfLog.w(TAG, "passkey unsupported page: " + pageHost);
+                    showPasskeyHint(pageHost);
+                }
+            });
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void showPasskeyHint(String host) {
+        new AlertDialog.Builder(this)
+                .setTitle("Passkey 登录用不了")
+                .setMessage("「" + host + "」要求用 Passkey 验证，应用内嵌的网页调不起指纹或面容，"
+                        + "所以会一直提示不支持。\n\n"
+                        + "改点页面上的「Back to sign in」或「Sign in another way」，"
+                        + "用邮箱验证码、Google 或其他方式登录即可。\n\n"
+                        + "如果这个站点只开了 Passkey，需要站点管理员在 Cloudflare Access 里放开"
+                        + "其他登录方式——这一项在应用内改不了。")
+                .setPositiveButton("知道了", null)
+                .setNeutralButton("换一种登录方式", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        clickPasskeyAlternative();
+                    }
+                })
+                .show();
+    }
+
+    /**
+     * 帮用户点一下页面上的"返回登录 / 换一种方式"。
+     *
+     * <p>只按文本精确匹配这几句，不做模糊查找，宁可点不到让用户自己点，
+     * 也不要在登录页上误触别的按钮。</p>
+     */
+    private void clickPasskeyAlternative() {
+        WebView wv = this.webView;
+        if (wv == null) {
+            return;
+        }
+        final String js = "(function(){try{"
+                + "var els=document.querySelectorAll('a,button,[role=button]');"
+                + "for(var i=0;i<els.length;i++){"
+                + "var t=(els[i].innerText||'').replace(/\\s+/g,' ').trim();"
+                + "if(/^(back to sign in|sign in another way|don.t have a passkey.*)$/i.test(t)){"
+                + "els[i].click();return '1';}}"
+                + "return '0';}catch(e){return '0';}})()";
+        try {
+            wv.evaluateJavascript(js, new ValueCallback<String>() {
+                @Override
+                public void onReceiveValue(String value) {
+                    if (!"\"1\"".equals(value)) {
+                        Toast.makeText(MainActivity.this,
+                                "没找到切换入口，请手动点页面上的 Back to sign in",
+                                Toast.LENGTH_LONG).show();
+                    }
+                }
+            });
+        } catch (Exception e) {
+            Toast.makeText(this, "请手动点页面上的 Back to sign in",
+                    Toast.LENGTH_LONG).show();
+        }
+    }
+
     private void recalcIdleUnlockDistance() {
         if (this.idleController != null) this.idleController.recalcIdleUnlockDistance();
     }
@@ -1968,6 +2111,7 @@ public class MainActivity extends Activity {
             }
             PerfMonitor.setPageCounts(MainActivity.this.pageStarts, MainActivity.this.pageFinishes);
             injectScripts(webView);
+            maybeWarnUnsupportedPasskey(webView, str);
         }
 
         @Override

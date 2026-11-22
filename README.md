@@ -111,6 +111,12 @@ login.microsoftonline.com  appleid.apple.com
 - 只在**主页面跳转**时放行。这些页面拿不到 `TavernKeep` 原生接口——接口按文档来源开关，只有酒馆自己的页面才有
 - 其他站外链接仍然交给系统浏览器，这条没变
 
+**Passkey 用不了。** Cloudflare Access 支持用 Passkey（指纹 / 面容）登录，但这项能力在 WebView 里没有可用路径：WebAuthn 要求应用与登录域名双向声明（`assetlinks.json`），第三方站点不会为我们的签名做声明，请求会被服务端拒绝，改 UA 或加开关都绕不过去。
+
+页面提示「This browser does not support passkeys」时，点下面的「Back to sign in」或「Sign in another way」，改用邮箱验证码、Google 或其他方式登录——这些在应用内都能走完。如果站点只开了 Passkey，需要管理员在 Cloudflare Access 里补一种登录方式。
+
+应用检测到这句提示时会弹一次说明，不是每次刷新都弹。
+
 ### 导出文件
 
 在酒馆里导出的聊天记录等文件，会直接存进手机的「下载」文件夹，任何文件管理器都能找到。文件名里不能用的字符会被自动清理。

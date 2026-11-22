@@ -1211,6 +1211,15 @@ public class CacheManagerTest {
         check("站外链接可在应用内打开",
                 src.contains("PREF_OPEN_EXTERNAL")
                         && src.contains("external navigation stays inside (setting off)"));
+        // Cloudflare Access 的 Passkey 在 WebView 里没有可用路径（RP 不认 apk-key-hash
+        // 这个 origin），只能把页面那句 not supported 翻译成可操作的指引。
+        check("Passkey 不支持时给出备选登录方式",
+                src.contains("maybeWarnUnsupportedPasskey")
+                        && src.contains("Back to sign in")
+                        && src.contains("passkeyWarnedHosts"));
+        check("Passkey 提示按站点去重且只查登录域名",
+                src.contains("passkeyWarnedHosts.contains(pageHost)")
+                        && src.contains("PASSKEY_HINT_JS"));
     }
 
     private static void testMenuStructure() {

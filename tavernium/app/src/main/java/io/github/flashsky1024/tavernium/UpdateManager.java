@@ -246,11 +246,18 @@ public final class UpdateManager {
      *
      * <p>不能用固定的 appId —— 正式包与调试包版本号可以相同，同名会互相覆盖，
      * 导致"下到的是上一个渠道的文件"。</p>
+     *
+     * <p>名字会拼进 content:// URI，ApkProvider 按解码后的末段找文件，所以只保留
+     * {@code [A-Za-z0-9._-]}，其余字符（含 %）换成 _，连续的点压成一个。</p>
      */
     static String apkNameOf(Release release) {
         String name = null;
         if (release != null && release.url != null) {
             String u = release.url;
+            int h = u.indexOf('#');
+            if (h >= 0) {
+                u = u.substring(0, h);
+            }
             int q = u.indexOf('?');
             if (q >= 0) {
                 u = u.substring(0, q);
@@ -263,7 +270,7 @@ public final class UpdateManager {
         if (name == null || name.isEmpty() || !name.endsWith(".apk")) {
             name = "update-" + (release == null ? "unknown" : release.versionName) + ".apk";
         }
-        return name;
+        return name.replaceAll("[^A-Za-z0-9._-]", "_").replaceAll("\\.{2,}", ".");
     }
 
     static String trimBase(String base) {

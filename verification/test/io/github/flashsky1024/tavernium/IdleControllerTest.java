@@ -57,6 +57,14 @@ public final class IdleControllerTest {
         controller.handleTouch(MotionEvent.ACTION_MOVE, 400);
         controller.handleTouch(MotionEvent.ACTION_CANCEL, 400);
         check("系统取消手势不解除", callbacks[1] == 0);
+        // 5/6 = MotionEvent.ACTION_POINTER_DOWN/UP：第一指抬起后第二指成为 0 号指针，
+        // 两指都不动也不能凑出"上滑"
+        controller.handleTouch(MotionEvent.ACTION_DOWN, 1000);
+        controller.handleTouch(5, 1000);
+        controller.handleTouch(6, 1000);
+        controller.handleTouch(MotionEvent.ACTION_MOVE, 400);
+        controller.handleTouch(MotionEvent.ACTION_UP, 400);
+        check("多指换手不解除", callbacks[1] == 0);
         controller.handleTouch(MotionEvent.ACTION_DOWN, 1000);
         controller.handleTouch(MotionEvent.ACTION_UP, 400);
         check("达到阈值松手解除", callbacks[1] == 1);

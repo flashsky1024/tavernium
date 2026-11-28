@@ -5,6 +5,9 @@
 
 package io.github.flashsky1024.tavernium;
 
+import java.io.ByteArrayOutputStream;
+import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 
 /**
@@ -70,10 +73,9 @@ final class TextKit {
     static String guessFileName(String url, String contentDisposition, String mimeType) {
         String name = null;
         if (contentDisposition != null) {
-            int idx = contentDisposition.toLowerCase(Locale.ROOT).indexOf("filename=");
-            if (idx >= 0) {
-                name = contentDisposition.substring(idx + 9).replace("\"", "")
-                        .split(";")[0].trim();
+            name = decodeExtValue(dispositionParam(contentDisposition, "filename*"));
+            if (name == null || name.isEmpty()) {
+                name = dispositionParam(contentDisposition, "filename");
             }
         }
         if (name == null || name.isEmpty()) {
@@ -84,6 +86,11 @@ final class TextKit {
                     path = path.substring(slash + 1);
                 }
                 name = path.split("[?#]")[0];
+                try {
+                    name = percentDecode(name, StandardCharsets.UTF_8);
+                } catch (IllegalArgumentException ignored) {
+                    // 畸形百分号保留原样
+                }
             }
         }
         if (name == null || name.isEmpty()) {
@@ -99,6 +106,101 @@ final class TextKit {
             return name;
         }
         return name + "_" + System.currentTimeMillis();
+    }
+
+    /** 取 Content-Disposition 中的参数值；分号按引号外切分，引号串处理反斜杠转义。 */
+    static String dispositionParam(String header, String key) {
+        int i = 0;
+        int n = header.length();
+        while (i < n) {
+            int semi = header.indexOf(';', i);
+            int eq = header.indexOf('=', i);
+            if (eq < 0) {
+                return null;
+            }
+            if (semi >= 0 && semi < eq) {
+                i = semi + 1;
+                continue;
+            }
+            String param = header.substring(i, eq).trim().toLowerCase(Locale.ROOT);
+            int j = eq + 1;
+            while (j < n && header.charAt(j) == ' ') {
+                j++;
+            }
+            StringBuilder value = new StringBuilder();
+            if (j < n && header.charAt(j) == '"') {
+                j++;
+                while (j < n && header.charAt(j) != '"') {
+                    char c = header.charAt(j);
+                    if (c == '\\' && j + 1 < n) {
+                        c = header.charAt(++j);
+                    }
+                    value.append(c);
+                    j++;
+                }
+                int next = header.indexOf(';', j);
+                i = next < 0 ? n : next + 1;
+            } else {
+                int next = header.indexOf(';', j);
+                int end = next < 0 ? n : next;
+                value.append(header, j, end);
+                i = end + 1;
+            }
+            if (param.equals(key)) {
+                return value.toString().trim();
+            }
+        }
+        return null;
+    }
+
+    /** RFC 5987 ext-value：{@code charset'lang'pct-encoded}；格式或字符集不认识返回 null。 */
+    static String decodeExtValue(String value) {
+        if (value == null) {
+            return null;
+        }
+        int a = value.indexOf('\'');
+        int b = a < 0 ? -1 : value.indexOf('\'', a + 1);
+        if (b < 0) {
+            return null;
+        }
+        try {
+            String cs = value.substring(0, a).trim();
+            return percentDecode(value.substring(b + 1),
+                    cs.isEmpty() ? StandardCharsets.UTF_8 : Charset.forName(cs));
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    /** 百分号解码（{@code +} 不当空格）；畸形转义抛 IllegalArgumentException。 */
+    static String percentDecode(String s, Charset charset) {
+        if (s.indexOf('%') < 0) {
+            return s;
+        }
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        int i = 0;
+        while (i < s.length()) {
+            char c = s.charAt(i);
+            if (c == '%') {
+                if (i + 2 >= s.length()) {
+                    throw new IllegalArgumentException(s);
+                }
+                int hi = Character.digit(s.charAt(i + 1), 16);
+                int lo = Character.digit(s.charAt(i + 2), 16);
+                if (hi < 0 || lo < 0) {
+                    throw new IllegalArgumentException(s);
+                }
+                out.write(hi * 16 + lo);
+                i += 3;
+            } else {
+                int next = s.indexOf('%', i);
+                int end = next < 0 ? s.length() : next;
+                byte[] raw = s.substring(i, end).getBytes(charset);
+                out.write(raw, 0, raw.length);
+                i = end;
+            }
+        }
+        return new String(out.toByteArray(), charset);
     }
 
     /**

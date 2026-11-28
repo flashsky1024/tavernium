@@ -74,6 +74,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -87,7 +88,7 @@ public class MainActivity extends Activity {
     /** 心跳注入脚本。开头加了 __tkHb 短路守卫：已注入过就立刻返回，重复执行几乎零成本。 */
     private static final String HEARTBEAT_JS = "(function(){try{if(window.__tkHb)return;window.__tkHb=1;Object.defineProperty(document,'visibilityState',{get:function(){return 'visible';},configurable:true});Object.defineProperty(document,'hidden',{get:function(){return false;},configurable:true});Object.defineProperty(document,'hasFocus',{value:function(){return true;},configurable:true});window.hasFocus=function(){return true;};var block=function(e){e.stopImmediatePropagation();};window.addEventListener('visibilitychange',block,true);document.addEventListener('visibilitychange',block,true);window.addEventListener('webkitvisibilitychange',block,true);document.addEventListener('webkitvisibilitychange',block,true);window.addEventListener('blur',block,true);window.addEventListener('pagehide',block,true);if(document.webkitHidden!==undefined){Object.defineProperty(document,'webkitHidden',{get:function(){return false;},configurable:true});Object.defineProperty(document,'webkitVisibilityState',{get:function(){return 'visible';},configurable:true});}try{if(window.screen&&window.screen.orientation&&!window.__tkOrientHooked){window.__tkOrientHooked=true;screen.orientation.lock=function(){return Promise.resolve();};screen.orientation.unlock=function(){};}}catch(e2){}try{if(!window.__tkNetHooked){window.__tkNetHooked=true;var note=function(){try{if(window.TavernKeep&&window.TavernKeep.noteNetActivity){bridge.noteNetActivity();}}catch(en){}};if(window.fetch){var of=window.fetch;window.fetch=function(){note();return of.apply(this||window,arguments);};}if(window.XMLHttpRequest&&XMLHttpRequest.prototype&&XMLHttpRequest.prototype.open){var oxo=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(){note();return oxo.apply(this,arguments);};}}}catch(e3){}console.log('[TavernKeep] heartbeat js injected');}catch(e){console.log('[TavernKeep] inject error',e);}})();";
 
-    private static final String BLOB_DOWNLOAD_JS = "(function(){try{if(window.__tkBlobHooked)return;window.__tkBlobHooked=true;var blobMap={};var origCreate=window.URL.createObjectURL;window.URL.createObjectURL=function(obj){var url=origCreate.call(this,obj);if(obj instanceof Blob)blobMap[url]=obj;return url;};var origRevoke=window.URL.revokeObjectURL;window.URL.revokeObjectURL=function(url){delete blobMap[url];origRevoke.call(this,url);};function saveBase64(name,mime,base64){if(window.TavernKeep&&window.TavernKeep.saveBlob){bridge.saveBlob(name,mime,base64);}}document.addEventListener('click',function(e){var a=e.target.closest('a');if(!a||!a.download)return;e.preventDefault();e.stopPropagation();var name=a.download||'download';var href=a.href;if(href.startsWith('blob:')){var blob=blobMap[href];if(blob){var r=new FileReader();r.onload=function(){saveBase64(name,blob.type||'application/octet-stream',r.result.split(',')[1]);};r.readAsDataURL(blob);}else{fetch(href).then(function(r){return r.blob();}).then(function(b){var fr=new FileReader();fr.onload=function(){saveBase64(name,b.type||'application/octet-stream',fr.result.split(',')[1]);};fr.readAsDataURL(b);});}}},true);console.log('[TavernKeep] blob download hook injected');}catch(e){console.log('[TavernKeep] blob hook error',e);}})();";
+    private static final String BLOB_DOWNLOAD_JS = "(function(){try{if(window.__tkBlobHooked)return;window.__tkBlobHooked=true;var blobMap={};var origCreate=window.URL.createObjectURL;window.URL.createObjectURL=function(obj){var url=origCreate.call(this,obj);if(obj instanceof Blob)blobMap[url]=obj;return url;};var origRevoke=window.URL.revokeObjectURL;window.URL.revokeObjectURL=function(url){delete blobMap[url];origRevoke.call(this,url);};function saveBase64(name,mime,base64){if(window.TavernKeep&&window.TavernKeep.saveBlob){bridge.saveBlob(name,mime,base64);}}document.addEventListener('click',function(e){var a=e.target.closest('a');if(!a||!a.download)return;var href=String(a.href||'');if(!href.startsWith('blob:')&&!href.startsWith('data:'))return;e.preventDefault();e.stopPropagation();var name=a.download||'download';var blob=blobMap[href];if(blob){var r=new FileReader();r.onload=function(){saveBase64(name,blob.type||'application/octet-stream',r.result.split(',')[1]);};r.readAsDataURL(blob);}else{fetch(href).then(function(r){return r.blob();}).then(function(b){var fr=new FileReader();fr.onload=function(){saveBase64(name,b.type||'application/octet-stream',fr.result.split(',')[1]);};fr.readAsDataURL(b);}).catch(function(err){console.log('[TavernKeep] download fetch failed',err);});}},true);console.log('[TavernKeep] blob download hook injected');}catch(e){console.log('[TavernKeep] blob hook error',e);}})();";
 
     /** 两段脚本合并成一次 evaluateJavascript，把跨进程 IPC 次数减半。 */
     /**
@@ -111,6 +112,7 @@ public class MainActivity extends Activity {
     private static final String SERVER_URL_HELP =
             "公网地址需要 https://；http:// 仅限私有网络（含 Tailscale 等组网）或手动信任的地址。";
     private static final int FILE_CHOOSER_REQUEST = 1001;
+    private static final String EXTRA_ALLOW_MULTIPLE = "android.intent.extra.ALLOW_MULTIPLE";
     private static final int REPLY_PERMISSION_REQUEST = 1002;
     private static final String PREFS_NAME = "tavernkeep_prefs";
     private static final String PREF_KEEP_SCREEN_ON = "keep_screen_on";
@@ -239,6 +241,7 @@ public class MainActivity extends Activity {
     private String replyScript = EMPTY;
     private PowerManager.WakeLock netWakeLock;
     private ValueCallback<Uri[]> filePathCallback;
+    private boolean fileChooserMultiple;
     private Handler handler;
     private SharedPreferences prefs;
     private WebView webView;
@@ -660,15 +663,8 @@ public class MainActivity extends Activity {
                     MainActivity.this.filePathCallback.onReceiveValue(null);
                 }
                 MainActivity.this.filePathCallback = valueCallback;
-                Intent intent = new Intent("android.intent.action.OPEN_DOCUMENT");
-                intent.addCategory("android.intent.category.OPENABLE");
-                intent.setType("*/*");
-                try {
-                    if (fileChooserParams.getMode() == WebChromeClient.FileChooserParams.MODE_OPEN) {
-                        intent.putExtra("android.intent.extra.ALLOW_MULTIPLE", true);
-                    }
-                } catch (Exception unused) {
-                }
+                Intent intent = fileChooserIntent(fileChooserParams);
+                MainActivity.this.fileChooserMultiple = intent.getBooleanExtra(EXTRA_ALLOW_MULTIPLE, false);
                 try {
                     MainActivity.this.startActivityForResult(intent, FILE_CHOOSER_REQUEST);
                     return true;
@@ -798,7 +794,7 @@ public class MainActivity extends Activity {
             @Override
             public void onDownloadStart(String url, String userAgent2, String contentDisposition,
                                         String mimeType, long contentLength) {
-                MainActivity.this.downloadToLocal(url, contentDisposition, mimeType);
+                MainActivity.this.downloadToLocal(url, userAgent2, contentDisposition, mimeType);
             }
         });
 
@@ -884,22 +880,11 @@ public class MainActivity extends Activity {
         HttpURLConnection conn = null;
         long t0 = System.nanoTime();
         try {
-            conn = (HttpURLConnection) new URL(url).openConnection();
-            conn.setConnectTimeout(10000);
-            conn.setReadTimeout(20000);
-            conn.setInstanceFollowRedirects(false);
             // 关键：不要压缩。WebView 对 shouldInterceptRequest 返回的响应
             // 不会应用 Content-Encoding 头，若交回 gzip 字节会被当成文本渲染成乱码。
-            conn.setRequestProperty("Accept-Encoding", "identity");
-            conn.setRequestProperty("User-Agent", this.userAgent);
-            String user = this.authUser;
-            if (user != null && !user.isEmpty()) {
-                String basic = Base64.encodeToString(
-                        (user + ":" + (this.authPass == null ? "" : this.authPass))
-                                .getBytes("UTF-8"), 2);
-                conn.setRequestProperty("Authorization", "Basic " + basic);
-            }
+            conn = openServerConnection(url, this.userAgent);
             int code = conn.getResponseCode();
+            storeResponseCookies(url, conn);
             if (code != 200) {
                 PerfLog.d(TAG, "inject doc: HTTP " + code);
                 return null;
@@ -949,6 +934,53 @@ public class MainActivity extends Activity {
         } finally {
             if (conn != null) {
                 conn.disconnect();
+            }
+        }
+    }
+
+    /** 只有主框架 GET 能安全地自己重取；POST 等表单提交必须交还 WebView。 */
+    static boolean isInjectableDocumentRequest(WebResourceRequest request) {
+        return request.isForMainFrame() && "GET".equalsIgnoreCase(request.getMethod());
+    }
+
+    /**
+     * 以 WebView 的身份直连本服务器：UA、Basic 凭据与会话 Cookie 都带上，不压缩、不跟随跳转
+     * （跳转可能去外站，凭据不能跟着走）。调用方须先确认 url 与服务器同源。
+     */
+    private HttpURLConnection openServerConnection(String url, String userAgent) throws IOException {
+        HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
+        conn.setConnectTimeout(10000);
+        conn.setReadTimeout(20000);
+        conn.setInstanceFollowRedirects(false);
+        conn.setRequestProperty("Accept-Encoding", "identity");
+        if (userAgent != null && !userAgent.isEmpty()) {
+            conn.setRequestProperty("User-Agent", userAgent);
+        }
+        String user = this.authUser;
+        if (user != null && !user.isEmpty()) {
+            String basic = Base64.encodeToString(
+                    (user + ":" + (this.authPass == null ? "" : this.authPass))
+                            .getBytes(StandardCharsets.UTF_8), 2);
+            conn.setRequestProperty("Authorization", "Basic " + basic);
+        }
+        String cookie = CookieManager.getInstance().getCookie(url);
+        if (cookie != null && !cookie.isEmpty()) {
+            conn.setRequestProperty("Cookie", cookie);
+        }
+        return conn;
+    }
+
+    /** 自己取回的响应不经过 WebView 网络栈，Set-Cookie 要手动写回，否则会话续期会丢。 */
+    private static void storeResponseCookies(String url, HttpURLConnection conn) {
+        Map<String, List<String>> headers = conn.getHeaderFields();
+        if (headers == null) {
+            return;
+        }
+        for (Map.Entry<String, List<String>> e : headers.entrySet()) {
+            if (e.getKey() != null && "Set-Cookie".equalsIgnoreCase(e.getKey()) && e.getValue() != null) {
+                for (String value : e.getValue()) {
+                    CookieManager.getInstance().setCookie(url, value);
+                }
             }
         }
     }
@@ -1642,7 +1674,7 @@ public class MainActivity extends Activity {
                 .setTitle("不可达域名（" + hosts.length + "）")
                 .setMessage(msg.toString())
                 .setPositiveButton(hosts.length > 0 ? "清空名单" : "知道了",
-                        new DialogInterface.OnClickListener() {
+                        hosts.length == 0 ? null : new DialogInterface.OnClickListener() {
                             @Override
                             public void onClick(DialogInterface dialog, int which) {
                                 if (MainActivity.this.cacheManager != null) {
@@ -2070,7 +2102,7 @@ public class MainActivity extends Activity {
             // 帧率限制生效时：主文档自己取回、在 <head> 后插入 rAF hook 再交还。
             // 这是唯一能保证 hook 早于页面脚本执行的办法（原生 WebView 无 document-start 注入）。
             if (!injectDisabled
-                    && request.isForMainFrame()
+                    && isInjectableDocumentRequest(request)
                     && frameIntervalMs(effectiveFrameRate()) > 0
                     && sameServerOrigin(request.getUrl().toString())) {
                 WebResourceResponse injected =
@@ -3746,17 +3778,15 @@ public class MainActivity extends Activity {
     }
 
     /** 下载走独立线程，边下边写盘，不再把整个文件读进内存（聊天记录导出可能几十 MB）。 */
-    private void downloadToLocal(final String url, final String contentDisposition,
-                                 final String mimeType) {
+    private void downloadToLocal(final String url, final String userAgent,
+                                 final String contentDisposition, final String mimeType) {
         new Thread(new Runnable() {
             @Override
             public void run() {
                 InputStream in = null;
                 try {
                     PerfLog.i(TAG, "download start: " + TextKit.shortUrl(url));
-                    in = MainActivity.this.cacheManager.fetchStream(url, "GET",
-                            MainActivity.this.userAgent,
-                            MainActivity.this.authUser, MainActivity.this.authPass);
+                    in = openDownloadStream(url, userAgent);
                     final String name = TextKit.guessFileName(url, contentDisposition, mimeType);
                     saveStreamToDownloads(name, mimeType, in);
                     PerfLog.i(TAG, "download done: " + name);
@@ -3781,6 +3811,30 @@ public class MainActivity extends Activity {
                 }
             }
         }).start();
+    }
+
+    /** 同源下载以 WebView 会话身份直连（Cookie 登录的服务器否则会 401/403）；外站照旧走 CacheManager。 */
+    InputStream openDownloadStream(String url, String userAgent) throws IOException {
+        String ua = userAgent == null || userAgent.isEmpty() ? this.userAgent : userAgent;
+        // 跳转手动跟随：同源目标继续带凭据，外站目标交给 CacheManager（不带 Cookie）
+        for (int hop = 0; sameServerOrigin(url); hop++) {
+            if (hop >= 5) {
+                throw new IOException("too many redirects");
+            }
+            HttpURLConnection conn = openServerConnection(url, ua);
+            int code = conn.getResponseCode();
+            storeResponseCookies(url, conn);
+            if (code >= 200 && code < 300) {
+                return conn.getInputStream();
+            }
+            String location = conn.getHeaderField("Location");
+            conn.disconnect();
+            if (code < 300 || code >= 400 || location == null) {
+                throw new IOException("HTTP " + code);
+            }
+            url = new URL(new URL(url), location).toString();
+        }
+        return this.cacheManager.fetchStream(url, "GET", ua, this.authUser, this.authPass);
     }
 
     void saveBlobToLocal(final String name, final String mimeType, final String base64) {
@@ -3855,19 +3909,31 @@ public class MainActivity extends Activity {
             if (uri == null) {
                 throw new IOException("无法创建下载文件");
             }
-            OutputStream os = getContentResolver().openOutputStream(uri);
-            if (os == null) {
-                throw new IOException("无法打开输出流");
-            }
+            boolean ok = false;
             try {
-                copy(in, os);
-                os.flush();
+                OutputStream os = getContentResolver().openOutputStream(uri);
+                if (os == null) {
+                    throw new IOException("无法打开输出流");
+                }
+                try {
+                    copy(in, os);
+                    os.flush();
+                } finally {
+                    closeQuietly(os);
+                }
+                values.clear();
+                values.put("is_pending", Integer.valueOf(0));
+                getContentResolver().update(uri, values, null, null);
+                ok = true;
             } finally {
-                closeQuietly(os);
+                if (!ok) {
+                    // 否则留下一条 is_pending=1 的半成品记录
+                    try {
+                        getContentResolver().delete(uri, null, null);
+                    } catch (Exception ignored) {
+                    }
+                }
             }
-            values.clear();
-            values.put("is_pending", Integer.valueOf(0));
-            getContentResolver().update(uri, values, null, null);
             return;
         }
         // 低版本走公开下载目录；name 已在入口消毒过，拼出来的路径一定在 dir 之内
@@ -4053,12 +4119,29 @@ public class MainActivity extends Activity {
                 } else if (intent.getData() != null) {
                     uriArr = new Uri[]{intent.getData()};
                 }
+                // 单选的 <input> 只接受一个文件，系统选择器仍可能回多个
+                if (uriArr != null && uriArr.length > 1 && !this.fileChooserMultiple) {
+                    uriArr = new Uri[]{uriArr[0]};
+                }
             }
             this.filePathCallback.onReceiveValue(uriArr);
             this.filePathCallback = null;
             return;
         }
         super.onActivityResult(i, i2, intent);
+    }
+
+    static Intent fileChooserIntent(WebChromeClient.FileChooserParams params) {
+        Intent intent = new Intent("android.intent.action.OPEN_DOCUMENT");
+        intent.addCategory("android.intent.category.OPENABLE");
+        intent.setType("*/*");
+        try {
+            if (params.getMode() == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE) {
+                intent.putExtra(EXTRA_ALLOW_MULTIPLE, true);
+            }
+        } catch (Exception unused) {
+        }
+        return intent;
     }
 
     private void showCustomView(View view, WebChromeClient.CustomViewCallback callback) {

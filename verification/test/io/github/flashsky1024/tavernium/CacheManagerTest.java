@@ -52,6 +52,12 @@ public class CacheManagerTest {
         testPrefetchDedupAndBoundedPool();
         testNegativeCacheStopsRetryStorm();
         testClearCache();
+        testClearCacheWhenPoolFull();
+        testRejectedPrefetchReleasesInFlight();
+        testHostOfAuthorityForms();
+        testServerHostNeverSlow();
+        testOversizeAndEmptyNegativelyCached();
+        testHtmlInjectorBom();
         testFetchStreamIsTrulyStreamed();
         testFetchStreamHttpError();
         testGuessFileName();
@@ -603,8 +609,8 @@ public class CacheManagerTest {
         queueField.setAccessible(true);
         LinkedBlockingQueue<Runnable> q = (LinkedBlockingQueue<Runnable>) queueField.get(exec);
         eq("队列容量上限", 64, q.remainingCapacity() + q.size());
-        check("拒绝策略为丢弃（不阻塞网络线程）",
-                exec.getRejectedExecutionHandler() instanceof ThreadPoolExecutor.DiscardPolicy);
+        check("拒绝策略为抛出后放弃（不阻塞网络线程）",
+                exec.getRejectedExecutionHandler() instanceof ThreadPoolExecutor.AbortPolicy);
         server.stop();
     }
 
@@ -643,6 +649,133 @@ public class CacheManagerTest {
             String[] left = cacheRoot.list();
             return left == null || left.length == 0;
         }, 5000));
+    }
+
+    /** 把预取池占满（3 线程 + 64 队列全部阻塞在 latch 上），返回放行用的 latch。 */
+    private static java.util.concurrent.CountDownLatch saturatePrefetchPool(CacheManager cm)
+            throws Exception {
+        Field execField = CacheManager.class.getDeclaredField("prefetchExecutor");
+        execField.setAccessible(true);
+        ThreadPoolExecutor exec = (ThreadPoolExecutor) execField.get(cm);
+        final java.util.concurrent.CountDownLatch gate = new java.util.concurrent.CountDownLatch(1);
+        Runnable block = () -> {
+            try {
+                gate.await(20, TimeUnit.SECONDS);
+            } catch (InterruptedException ignored) {
+            }
+        };
+        for (int i = 0; i < exec.getMaximumPoolSize() + 64; i++) {
+            exec.execute(block);
+        }
+        check("预取池已占满", exec.getPoolSize() == exec.getMaximumPoolSize()
+                && exec.getQueue().remainingCapacity() == 0);
+        return gate;
+    }
+
+    private static void testClearCacheWhenPoolFull() throws Exception {
+        CacheManager cm = newCacheManager();
+        section("预取池满时清空缓存不能被丢弃");
+        String n = fileName(cm, "https://a.com/full.js");
+        final File f = new File(realCacheDir(), n);
+        writeFile(f, new byte[]{9});
+        java.util.concurrent.CountDownLatch gate = saturatePrefetchPool(cm);
+        try {
+            cm.clearCache();
+            check("池满时清空仍然执行", waitFor(() -> !f.exists(), 3000));
+        } finally {
+            gate.countDown();
+        }
+    }
+
+    private static void testRejectedPrefetchReleasesInFlight() throws Exception {
+        CacheManager cm = newCacheManager();
+        section("预取被拒绝时释放 inFlight（之后还能再预取）");
+        String url = "http://127.0.0.1:1/rejected.js";
+        java.util.concurrent.CountDownLatch gate = saturatePrefetchPool(cm);
+        try {
+            cm.prefetch(url, "UA", "", "");
+            check("被拒绝的 URL 不残留在 inFlight", !inFlightOf(cm).contains(url));
+        } finally {
+            gate.countDown();
+        }
+    }
+
+    private static void testHostOfAuthorityForms() {
+        section("hostOf：IPv6 字面量与 userinfo");
+        expectAll("IPv6/userinfo 主机解析",
+                new Object[]{"[::1]", "[::1]", "host.com", "host.com", "a.com",
+                        "[fe80::1]", "a.com"},
+                new Object[]{
+                        CacheManager.hostOf("http://[::1]:8000/x.js"),
+                        CacheManager.hostOf("http://[::1]/x.js"),
+                        CacheManager.hostOf("http://user:pass@host.com/x.js"),
+                        CacheManager.hostOf("http://u:p@ss@HOST.com:8080/x.js"),
+                        CacheManager.hostOf("https://a.com/p@x.js"),
+                        CacheManager.hostOf("http://u:p@[FE80::1]:8000/x.js"),
+                        CacheManager.hostOf("https://a.com?u=x@y")});
+    }
+
+    private static void testServerHostNeverSlow() {
+        section("配置的服务器主机永不标记为不可达");
+        MemoryPrefs prefs = new MemoryPrefs();
+        CacheManager cm = newCacheManager(prefs);
+        cm.setCredentialOrigin("http://tavern.example.com:8000/");
+        cm.markSlowHost("tavern.example.com");
+        check("服务器主机标记无效", !cm.isSlowHost("tavern.example.com"));
+        cm.markSlowHost("cdn.example.com");
+        check("第三方主机照常标记", cm.isSlowHost("cdn.example.com"));
+        cm.setCredentialOrigin("http://[::1]:8000");
+        cm.markSlowHost(CacheManager.hostOf("http://[::1]:8000/a.png"));
+        check("IPv6 服务器主机同样豁免", !cm.isSlowHost("[::1]"));
+        cm.clearSlowHosts();
+    }
+
+    private static void testOversizeAndEmptyNegativelyCached() throws Exception {
+        section("超大/空响应进负缓存，不再每次重下");
+        Method neg = CacheManager.class.getDeclaredMethod("isNegativelyCached", String.class);
+        neg.setAccessible(true);
+
+        CacheManager cm = newCacheManager();
+        TinyServer empty = new TinyServer(new byte[0], "application/javascript");
+        empty.start();
+        String emptyUrl = "http://127.0.0.1:" + empty.port() + "/empty.js";
+        cm.prefetch(emptyUrl, "UA", "", "");
+        check("空响应预取结束", waitFor(() -> inFlightOf(cm).isEmpty(), 8000));
+        check("空 200 响应被负缓存", call(neg, cm, emptyUrl));
+        cm.prefetch(emptyUrl, "UA", "", "");
+        sleep(200);
+        eq("负缓存期间不再请求空资源", 1, empty.hits());
+        empty.stop();
+
+        TinyServer big = new TinyServer("var a=1;".getBytes(StandardCharsets.UTF_8),
+                "application/javascript").contentLength(40L * 1024L * 1024L);
+        big.start();
+        String bigUrl = "http://127.0.0.1:" + big.port() + "/big.js";
+        cm.prefetch(bigUrl, "UA", "", "");
+        check("超大响应预取结束", waitFor(() -> inFlightOf(cm).isEmpty(), 8000));
+        check("Content-Length 超上限不落盘",
+                !new File(realCacheDir(), fileName(cm, bigUrl)).exists());
+        check("超大响应被负缓存", call(neg, cm, bigUrl));
+        big.stop();
+    }
+
+    private static void testHtmlInjectorBom() {
+        section("带 UTF-8 BOM 的文档也注入 hook");
+        byte[] bom = {(byte) 0xEF, (byte) 0xBB, (byte) 0xBF};
+        byte[] html = "<!doctype html><html><head></head><body>x</body></html>"
+                .getBytes(StandardCharsets.UTF_8);
+        byte[] raw = new byte[bom.length + html.length];
+        System.arraycopy(bom, 0, raw, 0, bom.length);
+        System.arraycopy(html, 0, raw, bom.length, html.length);
+        byte[] out = HtmlInjector.injectDocumentBytes(raw, "text/html; charset=utf-8",
+                "<script>HOOK</script>");
+        check("BOM 文档注入成功", out != null
+                && new String(out, StandardCharsets.UTF_8).contains("<head><script>HOOK</script>"));
+        byte[] bare = "﻿<div>x</div>".getBytes(StandardCharsets.UTF_8);
+        byte[] out2 = HtmlInjector.injectDocumentBytes(bare, "text/html; charset=utf-8",
+                "<script>HOOK</script>");
+        check("无 head 时 BOM 仍在最前", out2 != null
+                && new String(out2, StandardCharsets.UTF_8).startsWith("﻿<script>HOOK</script>"));
     }
 
     private static void testFetchStreamIsTrulyStreamed() throws Exception {
@@ -1316,7 +1449,8 @@ public class CacheManagerTest {
             } finally {
                 in.close();
             }
-            return new String(buf, java.nio.charset.StandardCharsets.UTF_8);
+            // 工作区可能是 CRLF（autocrlf），断言统一按 \n 匹配
+            return new String(buf, java.nio.charset.StandardCharsets.UTF_8).replace("\r\n", "\n");
         } catch (IOException e) {
             return null;
         }
@@ -1603,6 +1737,7 @@ public class CacheManagerTest {
         private volatile Runnable onRequest;
         private volatile String contentEncoding;
         private volatile String acceptEncoding = "";
+        private volatile long contentLength = -1L;
         private ServerSocket socket;
 
         TinyServer(byte[] body, String contentType) {
@@ -1623,6 +1758,12 @@ public class CacheManagerTest {
         /** 让响应带上 Content-Encoding（用于验证 gzip 解压）。 */
         TinyServer contentEncoding(String enc) {
             this.contentEncoding = enc;
+            return this;
+        }
+
+        /** 覆盖响应头里的 Content-Length（用于验证超大资源提前放弃）。 */
+        TinyServer contentLength(long len) {
+            this.contentLength = len;
             return this;
         }
 
@@ -1666,7 +1807,8 @@ public class CacheManagerTest {
                                         + "\r\nContent-Type: " + contentType
                                         + (contentEncoding != null
                                         ? "\r\nContent-Encoding: " + contentEncoding : "")
-                                        + "\r\nContent-Length: " + body.length
+                                        + "\r\nContent-Length: "
+                                        + (contentLength >= 0L ? contentLength : body.length)
                                         + "\r\nConnection: close\r\n\r\n";
                                 s.getOutputStream().write(head.getBytes(StandardCharsets.US_ASCII));
                                 s.getOutputStream().write(body);

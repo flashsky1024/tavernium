@@ -221,8 +221,13 @@ public class Intent {
     public Intent(String action, android.net.Uri uri) {}
     public Intent addCategory(String category) { return this; }
     public Intent setType(String type) { return this; }
-    public Intent putExtra(String name, boolean value) { return this; }
-    public Intent putExtra(String name, String value) { return this; }
+    private final java.util.Map<String, Object> extras = new java.util.HashMap<>();
+    public Intent putExtra(String name, boolean value) { extras.put(name, value); return this; }
+    public Intent putExtra(String name, String value) { extras.put(name, value); return this; }
+    public boolean getBooleanExtra(String name, boolean defaultValue) {
+        Object v = extras.get(name);
+        return v instanceof Boolean ? (Boolean) v : defaultValue;
+    }
     public Intent setData(android.net.Uri data) { return this; }
     public Intent setAction(String action) { return this; }
     public Intent setDataAndType(android.net.Uri data, String type) { return this; }
@@ -248,6 +253,7 @@ public class ContentResolver {
     public android.net.Uri insert(android.net.Uri url, ContentValues values) { return null; }
     public java.io.OutputStream openOutputStream(android.net.Uri uri) { return null; }
     public int update(android.net.Uri uri, ContentValues values, String where, String[] selectionArgs) { return 0; }
+    public int delete(android.net.Uri url, String where, String[] selectionArgs) { return 0; }
 }
 """,
 "android/content/DialogInterface.java": """
@@ -609,7 +615,9 @@ public class AlertDialog implements android.content.DialogInterface {
         public Builder setMessage(CharSequence message) { return this; }
         public Builder setView(View view) { return this; }
         public Builder setCancelable(boolean cancelable) { return this; }
-        public Builder setPositiveButton(CharSequence text, OnClickListener listener) { return this; }
+        /** 测试钩子（非 SDK API）：记录最近一次设置的确定按钮回调。 */
+        public static OnClickListener lastPositiveListener;
+        public Builder setPositiveButton(CharSequence text, OnClickListener listener) { lastPositiveListener = listener; return this; }
         public Builder setNeutralButton(CharSequence text, DialogInterface.OnClickListener listener) { return this; }
         public Builder setNegativeButton(CharSequence text, OnClickListener listener) { return this; }
         public Builder setItems(CharSequence[] items, OnClickListener listener) { return this; }
@@ -869,10 +877,12 @@ public class WebChromeClient {
     public void onShowCustomView(View view, CustomViewCallback callback) {}
     public void onHideCustomView() {}
     public boolean onConsoleMessage(ConsoleMessage consoleMessage) { return false; }
-    public static class FileChooserParams {
-        public static final int MODE_OPEN = 1;
-        public static final int MODE_OPEN_MULTIPLE = 2;
-        public int getMode() { return 0; }
+    public abstract static class FileChooserParams {
+        public static final int MODE_OPEN = 0;
+        public static final int MODE_OPEN_MULTIPLE = 1;
+        public static final int MODE_OPEN_FOLDER = 2;
+        public static final int MODE_SAVE = 3;
+        public abstract int getMode();
     }
     public interface CustomViewCallback { void onCustomViewHidden(); }
 }
@@ -896,6 +906,30 @@ public class CookieManager {
     public void flush() {}
     public void setAcceptCookie(boolean accept) {}
     public void setAcceptThirdPartyCookies(WebView webView, boolean accept) {}
+    // 内存实现：按 scheme://host[:port] 存 name=value，够测试验证请求是否带上会话 Cookie
+    private final java.util.Map<String, java.util.LinkedHashMap<String, String>> jar = new java.util.HashMap<>();
+    private static String originKey(String url) {
+        int s = url.indexOf("://");
+        int e = s < 0 ? -1 : url.indexOf('/', s + 3);
+        return e < 0 ? url : url.substring(0, e);
+    }
+    public synchronized void setCookie(String url, String value) {
+        String pair = value.split(";", 2)[0].trim();
+        int eq = pair.indexOf('=');
+        if (eq <= 0) return;
+        jar.computeIfAbsent(originKey(url), k -> new java.util.LinkedHashMap<>())
+                .put(pair.substring(0, eq), pair.substring(eq + 1));
+    }
+    public synchronized String getCookie(String url) {
+        java.util.Map<String, String> m = jar.get(originKey(url));
+        if (m == null || m.isEmpty()) return null;
+        StringBuilder sb = new StringBuilder();
+        for (java.util.Map.Entry<String, String> e : m.entrySet()) {
+            if (sb.length() > 0) sb.append("; ");
+            sb.append(e.getKey()).append('=').append(e.getValue());
+        }
+        return sb.toString();
+    }
 }
 """,
 "android/webkit/WebViewDatabase.java": """

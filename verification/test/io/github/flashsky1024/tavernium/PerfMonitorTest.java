@@ -30,6 +30,8 @@ public class PerfMonitorTest {
         testPerfLogRolling();
         testLogLevels();
         testLongTaskLogging();
+        testPercentileNearestRank();
+        testStartResetsCpuCounters();
 
         System.out.println();
         System.out.println("========================================");
@@ -91,8 +93,9 @@ public class PerfMonitorTest {
         PerfMonitor.Stat e = PerfMonitor.statFor("t.edge");
         check("0ns 入桶", e != null && e.hist[0] == 1L);
         check(">5s 入溢出桶", e != null && e.hist[15] == 1L);
-        // 2 个样本 {0, 9s}：p50/p99 落在第一个非空桶（0.05ms），p100 落在溢出桶
-        eq("p99（小样本）", 0.05, PerfMonitor.percentileMs(e, 99));
+        // 2 个样本 {0, 9s}：最近秩 ceil(2*50%)=1 → p50 在 0.05ms；p99 秩为 2 → 溢出桶
+        eq("p50（小样本）", 0.05, PerfMonitor.percentileMs(e, 50));
+        eq("p99（小样本）", 5000.0, PerfMonitor.percentileMs(e, 99));
         eq("p100（溢出桶上边界）", 5000.0, PerfMonitor.percentileMs(e, 100));
     }
 
@@ -336,6 +339,51 @@ public class PerfMonitorTest {
         PerfMonitor.applyJsMetrics("{\"fps\":60,\"dom\":100,\"lt\":1,\"heap\":0,\"ms\":1000}");
         PerfLog.flushAndWait();
         check("无 ltMax 字段不误报", !readLog().contains("js long task"));
+    }
+
+    /** 分位数用最近秩向上取整：离群样本不能被向下取整吞掉。 */
+    private static void testPercentileNearestRank() throws Exception {
+        section("分位数最近秩（不吞离群值）");
+        for (int i = 0; i < 99; i++) {
+            PerfMonitor.mark("t.rank", 1_000_000L);      // 1ms -> 桶上界 2.5ms
+        }
+        PerfMonitor.mark("t.rank", 300_000_000L);        // 300ms 离群
+        PerfMonitor.Stat s = PerfMonitor.statFor("t.rank");
+        eq("100 样本 p99 秩 99", 2.5, PerfMonitor.percentileMs(s, 99));
+        PerfMonitor.mark("t.rank", 300_000_000L);        // 101 样本：p99 秩 ceil(99.99)=100
+        double p99 = PerfMonitor.percentileMs(s, 99);
+        check("101 样本 p99 覆盖离群值（实际 " + p99 + "）", p99 > 100.0);
+        eq("p1 最小秩", 2.5, PerfMonitor.percentileMs(s, 1));
+    }
+
+    /** stop 后再 start：累计 CPU 计数须随 startWall 一起清零，否则 CPU% 虚高。 */
+    private static void testStartResetsCpuCounters() throws Exception {
+        section("重启采样清零 CPU 累计");
+        final long stale = 1_000_000_000L;
+        java.lang.reflect.Field total = PerfMonitor.class.getDeclaredField("procTotalJiffies");
+        total.setAccessible(true);
+        java.lang.reflect.Field thr = PerfMonitor.class.getDeclaredField("THREAD_JIFFIES");
+        thr.setAccessible(true);
+        java.lang.reflect.Field oth = PerfMonitor.class.getDeclaredField("OTHER_PROC_JIFFIES");
+        oth.setAccessible(true);
+        @SuppressWarnings("unchecked")
+        java.util.Map<String, Long> threads = (java.util.Map<String, Long>) thr.get(null);
+        @SuppressWarnings("unchecked")
+        java.util.Map<String, Long> others = (java.util.Map<String, Long>) oth.get(null);
+
+        PerfMonitor.stop();
+        total.setLong(null, stale);
+        threads.put("stale-thread", stale);
+        others.put("stale-proc", stale);
+        PerfMonitor.start(new Context() {
+        });
+        long t = total.getLong(null);
+        boolean thrClean = !threads.containsKey("stale-thread");
+        boolean othClean = !others.containsKey("stale-proc");
+        PerfMonitor.stop();
+        check("procTotalJiffies 清零（实际 " + t + "）", t < stale);
+        check("线程累计清空", thrClean);
+        check("其他进程累计清空", othClean);
     }
 
     /** 读当前日志；文件尚未创建时返回空串（clear 后无写入的情况）。 */

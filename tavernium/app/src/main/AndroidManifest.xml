@@ -18,6 +18,7 @@
 
     <!-- allowBackup=false：SharedPreferences 里存着服务器地址、Basic 凭据与登录 Cookie，
          备份文件落在云端或另一台设备上等于凭据外泄。应用数据只有这些，没有需要备份的内容。
+         Android 12+ 的设备间迁移不受 allowBackup 约束，另由 dataExtractionRules 全部排除。
          usesCleartextTraffic=true：用户自建 SillyTavern 常跑在局域网 http://192.168.x.x:8000，
          targetSdk 34 默认禁止明文，会导致引导页填 http 后白屏且无任何提示。 -->
     <application
@@ -26,6 +27,7 @@
         android:icon="@mipmap/ic_launcher"
         android:allowBackup="false"
         android:fullBackupContent="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:usesCleartextTraffic="true"
         android:roundIcon="@mipmap/ic_launcher">
 

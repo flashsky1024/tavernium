@@ -178,8 +178,12 @@ public class CacheManager {
     /** HTTP Basic 凭据只可发送给明确配置的服务器来源。 */
     private volatile String credentialOrigin = "";
 
+    /** 配置的服务器主机：它的失败不代表链路不可达，永不进慢主机名单。 */
+    private volatile String serverHost = "";
+
     public void setCredentialOrigin(String serverUrl) {
         this.credentialOrigin = UrlKit.originOf(serverUrl);
+        this.serverHost = hostOf(serverUrl);
     }
 
     public static long slowHostTimeoutMinutes() {
@@ -193,8 +197,8 @@ public class CacheManager {
             Log.w(TAG, "cannot create cache dir: " + dir.getAbsolutePath());
         }
         this.currentSize.set(scanSize());
-        // 有界线程池：core=1 允许空闲后回收线程，峰值 3；队列满走 DiscardPolicy，
-        // 保证预取永远不反向拖慢页面加载。
+        // 有界线程池：core=1 允许空闲后回收线程，峰值 3；队列满走 AbortPolicy，
+        // 由 submitPrefetch 捕获后放弃并释放 inFlight，保证预取永远不反向拖慢页面加载。
         this.prefetchExecutor = new ThreadPoolExecutor(
                 1, PREFETCH_THREADS, 30L, TimeUnit.SECONDS,
                 new LinkedBlockingQueue<Runnable>(PREFETCH_QUEUE_CAPACITY),
@@ -209,7 +213,7 @@ public class CacheManager {
                         return t;
                     }
                 },
-                new ThreadPoolExecutor.DiscardPolicy());
+                new ThreadPoolExecutor.AbortPolicy());
         this.netPrefs = context.getSharedPreferences(PREFS_NET, Context.MODE_PRIVATE);
         loadSlowHosts();
     }
@@ -252,7 +256,7 @@ public class CacheManager {
 
     /** 主机是否在「不可达」名单内（且未过期）。 */
     boolean isSlowHost(String host) {
-        if (host == null || host.isEmpty()) {
+        if (host == null || host.isEmpty() || host.equals(this.serverHost)) {
             return false;
         }
         Long expire = this.slowHosts.get(host);
@@ -268,7 +272,7 @@ public class CacheManager {
 
     /** 把主机标记为不可达；TTL 内后续请求直接快速失败，不再干等超时。 */
     void markSlowHost(String host) {
-        if (host == null || host.isEmpty()) {
+        if (host == null || host.isEmpty() || host.equals(this.serverHost)) {
             return;
         }
         Long prev = this.slowHosts.get(host);
@@ -574,7 +578,7 @@ public class CacheManager {
         }
     }
 
-    /** 从 URL 里取主机名（不含端口）；纯字符串实现，热路径只做一次 substring。 */
+    /** 从 URL 里取主机名（不含端口与 userinfo，IPv6 保留方括号）；纯字符串实现，热路径只做一次 substring。 */
     static String hostOf(String url) {
         if (url == null) {
             return "";
@@ -592,10 +596,22 @@ public class CacheManager {
                 break;
             }
         }
-        for (int i = start; i < end; i++) {
-            if (url.charAt(i) == ':') {
-                end = i;
-                break;
+        int at = url.lastIndexOf('@', end - 1);
+        if (at >= start) {
+            start = at + 1;
+        }
+        if (start < end && url.charAt(start) == '[') {
+            int close = url.indexOf(']', start);
+            if (close < 0 || close >= end) {
+                return "";
+            }
+            end = close + 1;
+        } else {
+            for (int i = start; i < end; i++) {
+                if (url.charAt(i) == ':') {
+                    end = i;
+                    break;
+                }
             }
         }
         if (end <= start) {
@@ -768,10 +784,16 @@ public class CacheManager {
                 PerfLog.w(TAG, "prefetch rejected text/html " + brief(url));
                 return;
             }
+            // 超大/空资源注定不落盘，记负缓存，免得每次请求都重下一遍
+            if (conn.getContentLengthLong() > MAX_FILE_SIZE) {
+                noteFailure(url);
+                return;
+            }
             File target = cacheFile(url, ext);
             File tmp = new File(cacheDir, target.getName() + ".tmp");
             payload = streamToFile(conn, tmp);
             if (payload <= 0L) {
+                noteFailure(url);
                 return;
             }
             // 落盘前按内容再校验一次（有些服务器不给 Content-Type）
@@ -1084,28 +1106,28 @@ public class CacheManager {
         return s.length() <= 110 ? s : s.substring(0, 107) + "...";
     }
 
+    /** 清空走独立线程：预取池满时会拒绝任务，用户主动清空不能被静默丢弃。 */
     public void clearCache() {
-        try {
-            prefetchExecutor.execute(new Runnable() {
-                @Override
-                public void run() {
-                    synchronized (lock) {
-                        File[] files = cacheDir.listFiles();
-                        if (files != null) {
-                            for (File file : files) {
-                                if (file.isFile()) {
-                                    file.delete();
-                                }
+        Thread t = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                synchronized (lock) {
+                    File[] files = cacheDir.listFiles();
+                    if (files != null) {
+                        for (File file : files) {
+                            if (file.isFile()) {
+                                file.delete();
                             }
                         }
-                        currentSize.set(0L);
                     }
-                    negativeCache.clear();
-                    Log.i(TAG, "cache cleared");
+                    currentSize.set(0L);
                 }
-            });
-        } catch (RejectedExecutionException ignored) {
-        }
+                negativeCache.clear();
+                Log.i(TAG, "cache cleared");
+            }
+        }, "tk-cache-clear");
+        t.setDaemon(true);
+        t.start();
     }
 
     private void ensureSpace(long incoming) {

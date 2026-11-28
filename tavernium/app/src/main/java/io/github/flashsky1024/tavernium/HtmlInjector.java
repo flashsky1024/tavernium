@@ -39,12 +39,16 @@ final class HtmlInjector {
         } catch (Exception e) {
             return null;
         }
-        String head = html.length() > 200 ? html.substring(0, 200) : html;
+        int from = html.startsWith("\uFEFF") ? 1 : 0;  // 跳过 UTF-8 BOM
+        String head = html.substring(from, Math.min(html.length(), from + 200));
         String trimmed = head.trim().toLowerCase(Locale.ROOT);
         if (!trimmed.startsWith("<") || html.indexOf('\u0000') >= 0) {
             return null;
         }
-        String injected = injectScript(html, scriptTag);
+        String injected = injectScript(html.substring(from), scriptTag);
+        if (injected != null && from > 0) {
+            injected = "﻿" + injected;  // 兜底插到最前时 BOM 也要留在开头
+        }
         if (injected == null || injected.length() <= html.length()) {
             return null;
         }

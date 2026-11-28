@@ -261,7 +261,8 @@ public final class PerfMonitor {
             if (s.count <= 0) {
                 return -1.0;
             }
-            long target = s.count * pct / 100;
+            // 最近秩：向上取整，避免小样本时把离群值吞掉
+            long target = (s.count * pct + 99) / 100;
             if (target < 1) {
                 target = 1;
             }
@@ -290,6 +291,9 @@ public final class PerfMonitor {
             PREV_OTHER_PROCS.clear();
             prevProcUt = 0L;
             prevProcSt = 0L;
+            procTotalJiffies = 0L;
+            THREAD_JIFFIES.clear();
+            OTHER_PROC_JIFFIES.clear();
         }
         synchronized (RECENT_LOCK) {
             RECENT.clear();

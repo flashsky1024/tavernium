@@ -1220,6 +1220,19 @@ public class CacheManagerTest {
         check("Passkey 提示按站点去重且只查登录域名",
                 src.contains("passkeyWarnedHosts.contains(pageHost)")
                         && src.contains("PASSKEY_HINT_JS"));
+        // blob: 是页面内存块的临时别名，HttpURLConnection 连协议都解析不了。
+        // 三层兜底：改 click() 原型（游离节点）、document 捕获（手点/shadow DOM）、
+        // DownloadListener 回声（前两条都失效时）。
+        check("blob 下载给 a.click() 打补丁",
+                src.contains("HTMLAnchorElement.prototype"));
+        check("blob 监听走 composedPath（兼容 shadow DOM）",
+                src.contains("composedPath"));
+        check("DownloadListener 把 blob 分流回页面",
+                src.contains("private void saveBlobUrlInPage")
+                        && src.contains("url.startsWith(\"blob:\")"));
+        check("data URL 单独解码，不再走 HTTP",
+                src.contains("private void saveDataUrl")
+                        && src.contains("url.startsWith(\"data:\")"));
     }
 
     private static void testMenuStructure() {

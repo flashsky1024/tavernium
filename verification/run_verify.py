@@ -91,7 +91,8 @@ def main():
                    "io.github.flashsky1024.tavernium." + name])
     for name, constant in [("raf_throttle_test", "FRAME_RATE_HOOK_JS"),
                            ("probe_burst_test", "PERF_PROBE_SEED"),
-                           ("resource_error_test", "JS_ERROR_HOOK")]:
+                           ("resource_error_test", "JS_ERROR_HOOK"),
+                           ("blob_hook_test", "BLOB_DOWNLOAD_JS")]:
         script = out / (constant + ".js")
         if run("extract_" + constant, [sys.executable, here / "extract_hook_js.py", app, script, constant], 30):
             run(name, ["node", here / "test" / (name + ".js"), script], 120)

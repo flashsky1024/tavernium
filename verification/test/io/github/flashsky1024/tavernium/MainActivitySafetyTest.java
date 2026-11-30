@@ -66,6 +66,29 @@ public final class MainActivitySafetyTest {
         check("window.name= 空回退 download",
                 "download".equals(TextKit.sanitizeFileName("   ")));
 
+        // saveBlobUrlInPage 会把页面给的 blob URL 拼进 evaluateJavascript。
+        // 拼错一个引号，页面就能改写注入脚本、拿到桥凭证。
+        section("JS 字符串转义：注入边界");
+        check("普通串原样包裹", "'abc'".equals(TextKit.jsQuote("abc")));
+        check("null 退化为空串", "''".equals(TextKit.jsQuote(null)));
+        check("空串", "''".equals(TextKit.jsQuote("")));
+        check("单引号被转义", "'a\\'b'".equals(TextKit.jsQuote("a'b")));
+        check("反斜杠被转义", "'a\\\\b'".equals(TextKit.jsQuote("a\\b")));
+        check("换行不落在字面量里", !TextKit.jsQuote("a\nb").contains("\n"));
+        check("尖括号转 \\x3c", "'\\x3cimg>'".equals(TextKit.jsQuote("<img>")));
+        check("blob URL 原样可用",
+                "'blob:https://h/1'".equals(TextKit.jsQuote("blob:https://h/1")));
+        String evil = "blob:x'+alert(1)+'";
+        String quoted = TextKit.jsQuote(evil);
+        boolean bareQuote = false;
+        for (int i = 1; i < quoted.length() - 1; i++) {
+            if (quoted.charAt(i) == '\'' && quoted.charAt(i - 1) != '\\') {
+                bareQuote = true;
+                break;
+            }
+        }
+        check("闭合引号攻击：内部引号全部带反斜杠", !bareQuote);
+
         System.out.println();
         System.out.println("========================================");
         System.out.println("PASSED: " + passed + "   FAILED: " + failed);

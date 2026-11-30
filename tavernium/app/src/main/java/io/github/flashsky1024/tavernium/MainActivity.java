@@ -87,7 +87,7 @@ public class MainActivity extends Activity {
     /** 心跳注入脚本。开头加了 __tkHb 短路守卫：已注入过就立刻返回，重复执行几乎零成本。 */
     private static final String HEARTBEAT_JS = "(function(){try{if(window.__tkHb)return;window.__tkHb=1;Object.defineProperty(document,'visibilityState',{get:function(){return 'visible';},configurable:true});Object.defineProperty(document,'hidden',{get:function(){return false;},configurable:true});Object.defineProperty(document,'hasFocus',{value:function(){return true;},configurable:true});window.hasFocus=function(){return true;};var block=function(e){e.stopImmediatePropagation();};window.addEventListener('visibilitychange',block,true);document.addEventListener('visibilitychange',block,true);window.addEventListener('webkitvisibilitychange',block,true);document.addEventListener('webkitvisibilitychange',block,true);window.addEventListener('blur',block,true);window.addEventListener('pagehide',block,true);if(document.webkitHidden!==undefined){Object.defineProperty(document,'webkitHidden',{get:function(){return false;},configurable:true});Object.defineProperty(document,'webkitVisibilityState',{get:function(){return 'visible';},configurable:true});}try{if(window.screen&&window.screen.orientation&&!window.__tkOrientHooked){window.__tkOrientHooked=true;screen.orientation.lock=function(){return Promise.resolve();};screen.orientation.unlock=function(){};}}catch(e2){}try{if(!window.__tkNetHooked){window.__tkNetHooked=true;var note=function(){try{if(window.TavernKeep&&window.TavernKeep.noteNetActivity){bridge.noteNetActivity();}}catch(en){}};if(window.fetch){var of=window.fetch;window.fetch=function(){note();return of.apply(this||window,arguments);};}if(window.XMLHttpRequest&&XMLHttpRequest.prototype&&XMLHttpRequest.prototype.open){var oxo=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(){note();return oxo.apply(this,arguments);};}}}catch(e3){}console.log('[TavernKeep] heartbeat js injected');}catch(e){console.log('[TavernKeep] inject error',e);}})();";
 
-    private static final String BLOB_DOWNLOAD_JS = "(function(){try{if(window.__tkBlobHooked)return;window.__tkBlobHooked=true;var blobMap={};var origCreate=window.URL.createObjectURL;window.URL.createObjectURL=function(obj){var url=origCreate.call(this,obj);if(obj instanceof Blob)blobMap[url]=obj;return url;};var origRevoke=window.URL.revokeObjectURL;window.URL.revokeObjectURL=function(url){delete blobMap[url];origRevoke.call(this,url);};function saveBase64(name,mime,base64){if(window.TavernKeep&&window.TavernKeep.saveBlob){bridge.saveBlob(name,mime,base64);}}document.addEventListener('click',function(e){var a=e.target.closest('a');if(!a||!a.download)return;e.preventDefault();e.stopPropagation();var name=a.download||'download';var href=a.href;if(href.startsWith('blob:')){var blob=blobMap[href];if(blob){var r=new FileReader();r.onload=function(){saveBase64(name,blob.type||'application/octet-stream',r.result.split(',')[1]);};r.readAsDataURL(blob);}else{fetch(href).then(function(r){return r.blob();}).then(function(b){var fr=new FileReader();fr.onload=function(){saveBase64(name,b.type||'application/octet-stream',fr.result.split(',')[1]);};fr.readAsDataURL(b);});}}},true);console.log('[TavernKeep] blob download hook injected');}catch(e){console.log('[TavernKeep] blob hook error',e);}})();";
+    private static final String BLOB_DOWNLOAD_JS = "(function(){try{if(window.__tkBlobHooked)return;window.__tkBlobHooked=1;var blobMap={};var origCreate=window.URL.createObjectURL;window.URL.createObjectURL=function(obj){var u=origCreate.call(this,obj);try{if(obj instanceof Blob)blobMap[u]=obj;}catch(e){}return u;};var origRevoke=window.URL.revokeObjectURL;window.URL.revokeObjectURL=function(u){try{delete blobMap[u];}catch(e){}return origRevoke.call(this,u);};function extOf(m){m=String(m||'').toLowerCase();if(m.indexOf('json')>=0)return '.json';if(m.indexOf('zip')>=0)return '.zip';if(m.indexOf('csv')>=0)return '.csv';if(m.indexOf('markdown')>=0)return '.md';if(m.indexOf('html')>=0)return '.html';if(m.indexOf('plain')>=0)return '.txt';if(m.indexOf('png')>=0)return '.png';if(m.indexOf('jpeg')>=0)return '.jpg';if(m.indexOf('svg')>=0)return '.svg';if(m.indexOf('pdf')>=0)return '.pdf';return '';}function nameOf(a,b){var n='';try{n=String(a.getAttribute('download')||'');}catch(e){}if(!n&&a&&a.download)n=String(a.download);n=n.trim();if(!n)n='tavernium-'+Date.now();if(n.indexOf('.')<0)n+=extOf(b&&b.type);return n;}function send(a,b){if(!b)return false;var n=nameOf(a,b);var m=b.type||'application/octet-stream';try{window.__tkLastBlob={name:n,mime:m,size:b.size,ts:Date.now()};}catch(e){}var fr=new FileReader();fr.onload=function(){try{var s=String(fr.result||'');var i=s.indexOf(',');if(i<0)return;if(window.TavernKeep&&window.TavernKeep.saveBlob)bridge.saveBlob(n,m,s.slice(i+1));}catch(e){}};fr.onerror=function(){console.error('[tk] blob read failed');};fr.readAsDataURL(b);return true;}function handle(a,ev){if(!a)return false;var h='';try{h=String(a.href||'');}catch(e){}if(h.slice(0,5)!=='blob:')return false;var has=false;try{has=a.hasAttribute('download');}catch(e){}if(!has&&!a.download)return false;if(ev){ev.preventDefault();ev.stopPropagation();}var b=null;try{b=blobMap[h];}catch(e){}if(b){send(a,b);return true;}try{fetch(h).then(function(r){return r.blob();}).then(function(x){send(a,x);}).catch(function(){});}catch(e){}return true;}var proto=window.HTMLAnchorElement&&HTMLAnchorElement.prototype;if(proto&&proto.click){var oc=proto.click;proto.click=function(){try{if(handle(this,null))return;}catch(e){}return oc.apply(this,arguments);};}document.addEventListener('click',function(e){var path=null;try{path=e.composedPath?e.composedPath():null;}catch(x){}var a=null;if(path){for(var i=0;i<path.length;i++){var n=path[i];if(n&&n.tagName&&String(n.tagName).toUpperCase()==='A'){a=n;break;}}}if(!a){var t=e.target;a=t&&t.closest?t.closest('a'):null;}if(a)handle(a,e);},true);console.log('[TavernKeep] blob download hook v2');}catch(e){console.log('[TavernKeep] blob hook error',e);}})();";
 
     /** 两段脚本合并成一次 evaluateJavascript，把跨进程 IPC 次数减半。 */
     /**
@@ -3892,6 +3892,16 @@ public class MainActivity extends Activity {
     /** 下载走独立线程，边下边写盘，不再把整个文件读进内存（聊天记录导出可能几十 MB）。 */
     private void downloadToLocal(final String url, final String contentDisposition,
                                  final String mimeType) {
+        // blob: 是页面内存块的临时别名，不是网络地址；HttpURLConnection 会在协议解析阶段
+        // 直接抛 "unknown protocol: blob"，连请求都发不出去。data: 同理。
+        if (url != null && url.startsWith("blob:")) {
+            saveBlobUrlInPage(url, mimeType);
+            return;
+        }
+        if (url != null && url.startsWith("data:")) {
+            saveDataUrl(url, mimeType);
+            return;
+        }
         new Thread(new Runnable() {
             @Override
             public void run() {
@@ -3922,6 +3932,103 @@ public class MainActivity extends Activity {
                     });
                 } finally {
                     closeQuietly(in);
+                }
+            }
+        }).start();
+    }
+
+    /**
+     * blob: 下载的兜底路径。
+     *
+     * <p>正常情况页面里的 click 钩子先拦下：它能拿到 {@code a.download} 的真实文件名，
+     * 转成 base64 后经桥交回来。钩子拦不住的有三种情况——{@code a.click()} 作用在
+     * 未插入 DOM 的游离节点上（事件不会冒泡到 document）、元素在 shadow DOM 里、
+     * 或者注入脚本没跑到。这时 WebView 仍会把 blob URL 抛给 DownloadListener，
+     * 只能回声进页面 fetch 一次再经桥取回；代价是文件名只能按 MIME 猜。</p>
+     */
+    private void saveBlobUrlInPage(final String url, final String mimeType) {
+        final WebView wv = this.webView;
+        if (wv == null) {
+            toastMain("下载失败：页面已关闭");
+            return;
+        }
+        final String token = this.bridgeSession.tokenFor(wv.getUrl(), this.serverUrl);
+        if (token.isEmpty()) {
+            PerfLog.w(TAG, "blob download refused: untrusted page "
+                    + TextKit.shortUrl(wv.getUrl()));
+            toastMain("下载失败：当前页面不允许保存文件");
+            return;
+        }
+        final String mime = (mimeType == null || mimeType.isEmpty())
+                ? "application/octet-stream" : mimeType;
+        String ext = TextKit.extensionFromMime(mime);
+        final String name = "tavernium-"
+                + new java.text.SimpleDateFormat("MMdd-HHmmss", Locale.US)
+                .format(new java.util.Date())
+                + (ext == null ? "" : "." + ext);
+        String js = "(function(){try{fetch(" + TextKit.jsQuote(url) + ").then(function(r){"
+                + "if(!r.ok)throw new Error('http '+r.status);return r.blob();}).then(function(b){"
+                + "var fr=new FileReader();"
+                + "fr.onload=function(){try{var s=String(fr.result||'');var i=s.indexOf(',');"
+                + "if(i<0)throw new Error('empty');"
+                + "window.TavernKeep.saveBlob(" + TextKit.jsQuote(token) + ","
+                + TextKit.jsQuote(name) + ",b.type||" + TextKit.jsQuote(mime)
+                + ",s.slice(i+1));}catch(e){"
+                + "console.error('[tk] blob save failed '+(e&&e.message));}};"
+                + "fr.onerror=function(){console.error('[tk] blob read failed');};"
+                + "fr.readAsDataURL(b);}).catch(function(e){"
+                + "console.error('[tk] blob fetch failed '+(e&&e.message));});"
+                + "}catch(e){console.error('[tk] blob fallback error '+(e&&e.message));}})();";
+        PerfLog.i(TAG, "blob download via page: " + TextKit.shortUrl(url)
+                + " name=" + name);
+        try {
+            wv.evaluateJavascript(js, null);
+        } catch (Exception e) {
+            PerfLog.w(TAG, "blob fallback evaluate failed: " + e.getMessage());
+            toastMain("下载失败：无法读取页面数据");
+        }
+    }
+
+    /** data: URL 直接解码写盘；它同样不是网络地址，交给 HttpURLConnection 也打不开。 */
+    private void saveDataUrl(final String url, final String mimeType) {
+        final String raw = url;
+        final String hint = mimeType;
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    int comma = raw.indexOf(',');
+                    if (comma < 0) {
+                        throw new IOException("data URL 缺少内容");
+                    }
+                    String meta = raw.substring(5, comma);
+                    String payload = raw.substring(comma + 1);
+                    boolean base64 = meta.toLowerCase(Locale.ROOT).contains(";base64");
+                    String mime = hint;
+                    if (mime == null || mime.isEmpty()) {
+                        int semi = meta.indexOf(';');
+                        mime = (semi >= 0 ? meta.substring(0, semi) : meta).trim();
+                    }
+                    if (mime == null || mime.isEmpty()) {
+                        mime = "application/octet-stream";
+                    }
+                    byte[] data = base64
+                            // 0 即 Base64.DEFAULT；桩里只有方法没有常量，行为一致
+                            ? Base64.decode(payload, 0)
+                            // URLDecoder 把 + 当空格，data URL 里 + 是字面量，先保护起来
+                            : java.net.URLDecoder.decode(payload.replace("+", "%2B"), "UTF-8")
+                            .getBytes(StandardCharsets.UTF_8);
+                    String ext = TextKit.extensionFromMime(mime);
+                    final String name = "tavernium-"
+                            + new java.text.SimpleDateFormat("MMdd-HHmmss", Locale.US)
+                            .format(new java.util.Date())
+                            + (ext == null ? "" : "." + ext);
+                    saveStreamToDownloads(name, mime, new ByteArrayInputStream(data));
+                    PerfLog.i(TAG, "data download done: " + name + " (" + data.length + "B)");
+                    toastMain("已保存到下载/SillyTavern：" + name);
+                } catch (Exception e) {
+                    PerfLog.w(TAG, "data download failed: " + e.getMessage());
+                    toastMain("下载失败：" + e.getMessage());
                 }
             }
         }).start();

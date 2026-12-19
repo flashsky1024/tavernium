@@ -216,8 +216,8 @@ public class MainActivity extends Activity {
     private static final String INJECT_JS = HEARTBEAT_JS + NET_LIFECYCLE_JS + BLOB_DOWNLOAD_JS + JS_ERROR_HOOK;
 
     private static final long HEARTBEAT_INTERVAL_MS = 30000L;
-    /** 唤醒锁时长 120s：给后台心跳 30s（页面定时器可能被节流到 1 分钟）留出两次续期余量。 */
-    private static final long NET_WAKELOCK_MS = 120000L;
+    /** 唤醒锁时长 5 分钟：正常情况下流式请求会持续续期，clear 只在异常/停顿时尽快放锁。 */
+    private static final long NET_WAKELOCK_MS = 300000L;
     /** 唤醒锁剩余时间还超过该值时不重复 acquire/release，减少抖动。 */
     private static final long NET_WAKELOCK_RENEW_MS = 60000L;
 

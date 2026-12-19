@@ -4,7 +4,7 @@
 
 Tavernium 不是又一个 AI 聊天应用，它更像一个转接头：酒馆还是你原来那个酒馆，服务器那边什么都不用改，Tavernium 只负责补上手机浏览器做不到的四件事。
 
-你的角色卡和聊天记录都还在你自己的服务器上。应用没有任何第三方库，也没有广告和统计 SDK，安装包只有 227 KB。代码以 [AGPL-3.0](https://www.gnu.org/licenses/agpl-3.0.html) 开源，协议细节见文末。
+你的角色卡和聊天记录都还在你自己的服务器上。应用没有任何第三方库，也没有广告和统计 SDK，安装包约 252 KB。代码以 [AGPL-3.0](https://www.gnu.org/licenses/agpl-3.0.html) 开源，协议细节见文末。
 
 ## 和用手机浏览器有什么不同
 
@@ -206,7 +206,7 @@ onCreate
 
 ## 代码结构
 
-14 个 Java 文件，共 7,734 行，零第三方依赖，只用 Android 框架 API 和 JDK。
+16 个 Java 文件，约 9,945 行，零第三方依赖，只用 Android 框架 API 和 JDK。
 
 | 文件 | 职责 |
 |---|---|
@@ -243,7 +243,7 @@ onCreate
 
 ```bash
 cd verification && python3 run_verify.py
-# 734 项 PASS，0 FAIL
+# 813 项 PASS，0 FAIL
 ```
 
 不需要 Android SDK，有 JDK、Node.js 和 Python 3 就能跑：
@@ -257,12 +257,12 @@ cd verification && python3 run_verify.py
 
 | 项 | 值 |
 |---|---|
-| 版本 | 2.0.11（versionCode 63） |
+| 版本 | 2.1.4（versionCode 71） |
 | 包名 | `io.github.flashsky1024.tavernium`（debug 版为 `io.github.flashsky1024.tavernium.debug`） |
 | 系统要求 | Android 7.0（API 24）及以上 |
 | targetSdk / compileSdk | 34 / 36 |
 | 语言 | Java 17 |
-| 安装包 | release 245,284 字节（约 240 KB），debug 1,148,814 字节（约 1.1 MB） |
+| 安装包 | release 252,336 字节（约 246 KB），debug 1,157,842 字节（约 1.1 MB） |
 | CPU 架构 | 不限，纯 Java，没有 native 库 |
 | 签名证书 | `CN=Tavernium, O=flashsky1024`，4096 位 RSA，有效期至 2054 年 |
 

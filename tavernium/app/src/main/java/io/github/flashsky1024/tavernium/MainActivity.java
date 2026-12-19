@@ -84,12 +84,126 @@ import java.nio.charset.StandardCharsets;
 public class MainActivity extends Activity {
     private static final String TAG = "TavernKeep";
 
-    /** 心跳注入脚本。开头加了 __tkHb 短路守卫：已注入过就立刻返回，重复执行几乎零成本。 */
-    private static final String HEARTBEAT_JS = "(function(){try{if(window.__tkHb)return;window.__tkHb=1;Object.defineProperty(document,'visibilityState',{get:function(){return 'visible';},configurable:true});Object.defineProperty(document,'hidden',{get:function(){return false;},configurable:true});Object.defineProperty(document,'hasFocus',{value:function(){return true;},configurable:true});window.hasFocus=function(){return true;};var block=function(e){e.stopImmediatePropagation();};window.addEventListener('visibilitychange',block,true);document.addEventListener('visibilitychange',block,true);window.addEventListener('webkitvisibilitychange',block,true);document.addEventListener('webkitvisibilitychange',block,true);window.addEventListener('blur',block,true);window.addEventListener('pagehide',block,true);if(document.webkitHidden!==undefined){Object.defineProperty(document,'webkitHidden',{get:function(){return false;},configurable:true});Object.defineProperty(document,'webkitVisibilityState',{get:function(){return 'visible';},configurable:true});}try{if(window.screen&&window.screen.orientation&&!window.__tkOrientHooked){window.__tkOrientHooked=true;screen.orientation.lock=function(){return Promise.resolve();};screen.orientation.unlock=function(){};}}catch(e2){}try{if(!window.__tkNetHooked){window.__tkNetHooked=true;var note=function(){try{if(window.TavernKeep&&window.TavernKeep.noteNetActivity){bridge.noteNetActivity();}}catch(en){}};if(window.fetch){var of=window.fetch;window.fetch=function(){note();return of.apply(this||window,arguments);};}if(window.XMLHttpRequest&&XMLHttpRequest.prototype&&XMLHttpRequest.prototype.open){var oxo=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(){note();return oxo.apply(this,arguments);};}}}catch(e3){}console.log('[TavernKeep] heartbeat js injected');}catch(e){console.log('[TavernKeep] inject error',e);}})();";
+    /**
+     * 心跳注入脚本。首次注入时安装“页面始终可见”补丁；之后每 30 秒由原生 Handler
+     * 重新注入时只调用 __tkHbPing()，让页面里的在途网络请求有机会续上 CPU 唤醒锁。
+     * 旧版本在这里直接 return，心跳对已经注入过的页面等于空转——长流式回复因此
+     * 会在 NET_WAKELOCK 到期后被系统挂起（见 NET_LIFECYCLE_JS）。
+     */
+    private static final String HEARTBEAT_JS = "(function(){try{"
+            + "if(window.__tkHb){try{if(window.__tkHbPing)window.__tkHbPing();}catch(e0){}return;}"
+            + "window.__tkHb=1;"
+            + "Object.defineProperty(document,'visibilityState',{get:function(){return 'visible';},configurable:true});"
+            + "Object.defineProperty(document,'hidden',{get:function(){return false;},configurable:true});"
+            + "Object.defineProperty(document,'hasFocus',{value:function(){return true;},configurable:true});"
+            + "window.hasFocus=function(){return true;};"
+            + "var block=function(e){e.stopImmediatePropagation();};"
+            + "window.addEventListener('visibilitychange',block,true);"
+            + "document.addEventListener('visibilitychange',block,true);"
+            + "window.addEventListener('webkitvisibilitychange',block,true);"
+            + "document.addEventListener('webkitvisibilitychange',block,true);"
+            + "window.addEventListener('blur',block,true);"
+            + "window.addEventListener('pagehide',block,true);"
+            + "if(document.webkitHidden!==undefined){"
+            + "Object.defineProperty(document,'webkitHidden',{get:function(){return false;},configurable:true});"
+            + "Object.defineProperty(document,'webkitVisibilityState',{get:function(){return 'visible';},configurable:true});}"
+            + "try{if(window.screen&&window.screen.orientation&&!window.__tkOrientHooked){"
+            + "window.__tkOrientHooked=true;"
+            + "screen.orientation.lock=function(){return Promise.resolve();};"
+            + "screen.orientation.unlock=function(){};}}catch(e2){}"
+            + "console.log('[TavernKeep] heartbeat js injected');"
+            + "}catch(e){console.log('[TavernKeep] inject error',e);}})();";
+
+    /**
+     * 网络请求生命周期跟踪：在途 fetch / XHR 期间让原生按需唤醒锁持续续期。
+     *
+     * <p>旧实现只在 fetch/XHR 打开时调一次 noteNetActivity，而原生锁只有 60 秒且不会
+     * 自动续；流式回复（SSE）是一次长时间不结束的 fetch，60 秒后再无 JS 调用，
+     * 锁屏/后台时 CPU 被挂起，连接随之断掉。这里改成：</p>
+     * <ul>
+     *   <li>fetch 从发起到响应体消费结束、XHR 从 send 到 loadend 全程记为 active；</li>
+     *   <li>响应体经 pipeThrough / pipeTo / getReader / 异步迭代消费时，每收到一块数据
+     *       就续期（节流到 15 秒一次 IPC）；text / json 等整包读取在完成前保持 active；</li>
+     *   <li>原生每 30 秒的心跳注入会调用 __tkHbPing()，在 active 期间主动续锁，
+     *       因此即使页面 JS 定时器被后台节流，也不会在 60 秒后掉锁；</li>
+     *   <li>没有任何 active 请求时立即调用 netIdle 释放锁，未消费的响应 5 分钟后兜底结束，
+     *       单个请求最长保持 30 分钟，避免悬挂请求永久耗电。</li>
+     * </ul>
+     */
+    private static final String NET_LIFECYCLE_JS = "(function(){try{"
+            + "if(window.__tkNetHooked)return;window.__tkNetHooked=1;"
+            + "var reqs=[],seq=0,lastCall=0,TICK=15000,MAX_HOLD=1800000,UNCONSUMED=300000;"
+            + "var now=function(){return Date.now();};"
+            + "var call=function(){var t=now();if(t-lastCall<TICK)return;lastCall=t;"
+            + "try{if(window.TavernKeep&&window.TavernKeep.noteNetActivity)bridge.noteNetActivity();}catch(e){}};"
+            + "var begin=function(){var r={id:++seq,start:now(),last:now(),state:'pending',tracked:false,ended:false};"
+            + "reqs.push(r);lastCall=0;call();return r;};"
+            + "var note=function(r){if(!r||r.ended)return;r.last=now();call();};"
+            + "var end=function(r){if(!r||r.ended)return;r.ended=true;"
+            + "var i=reqs.indexOf(r);if(i>=0)reqs.splice(i,1);"
+            + "if(!reqs.length){lastCall=0;try{if(window.TavernKeep&&window.TavernKeep.netIdle)bridge.netIdle();}catch(e){}}};"
+            + "var sweep=function(){var t=now();for(var i=reqs.length-1;i>=0;i--){var r=reqs[i];"
+            + "if(t-r.start>MAX_HOLD||(r.state==='body'&&!r.tracked&&t-r.last>UNCONSUMED))end(r);}"
+            + "if(reqs.length)call();};"
+            + "window.__tkHbPing=function(){try{sweep();}catch(e){}};"
+            + "var owners=(typeof WeakMap==='function')?new WeakMap():null;"
+            + "var own=function(stream,r){if(owners)try{owners.set(stream,r);}catch(e){}};"
+            + "var owner=function(stream){if(!owners)return null;try{return owners.get(stream)||null;}catch(e){return null;}};"
+            + "var RS=window.ReadableStream,TS=window.TransformStream,origPipeThrough=null,tap=null;"
+            + "if(RS&&RS.prototype&&typeof RS.prototype.pipeThrough==='function'&&typeof TS==='function'){"
+            + "origPipeThrough=RS.prototype.pipeThrough;"
+            + "tap=function(stream,r){return origPipeThrough.call(stream,new TS({"
+            + "transform:function(chunk,ctrl){note(r);ctrl.enqueue(chunk);},"
+            + "flush:function(){end(r);},cancel:function(){end(r);}}));};"
+            + "RS.prototype.pipeThrough=function(){"
+            + "var r=owner(this);if(!r||r.ended)return origPipeThrough.apply(this,arguments);"
+            + "r.tracked=true;note(r);var tapped=tap(this,r);"
+            + "return origPipeThrough.apply(tapped,arguments);};"
+            + "var origPipeTo=RS.prototype.pipeTo;"
+            + "if(typeof origPipeTo==='function'){RS.prototype.pipeTo=function(){"
+            + "var r=owner(this);if(!r||r.ended)return origPipeTo.apply(this,arguments);"
+            + "r.tracked=true;note(r);return origPipeTo.apply(tap(this,r),arguments);};}"
+            + "var origGetReader=RS.prototype.getReader;"
+            + "if(typeof origGetReader==='function'){RS.prototype.getReader=function(){"
+            + "var r=owner(this);if(!r||r.ended)return origGetReader.apply(this,arguments);"
+            + "r.tracked=true;note(r);var inner=origGetReader.apply(this,arguments);"
+            + "var w={};"
+            + "w.read=function(){var p=inner.read();p.then(function(x){if(x&&x.done)end(r);else note(r);},function(){end(r);});return p;};"
+            + "w.cancel=function(reason){end(r);return inner.cancel(reason);};"
+            + "w.releaseLock=function(){return inner.releaseLock();};"
+            + "try{Object.defineProperty(w,'closed',{get:function(){return inner.closed;}});}catch(e){}"
+            + "return w;};}"
+            + "if(typeof Symbol!=='undefined'&&Symbol.asyncIterator&&typeof RS.prototype[Symbol.asyncIterator]==='function'){"
+            + "var origIter=RS.prototype[Symbol.asyncIterator];"
+            + "RS.prototype[Symbol.asyncIterator]=function(){"
+            + "var r=owner(this);if(!r||r.ended)return origIter.apply(this,arguments);"
+            + "r.tracked=true;note(r);var rd=this.getReader();var it={};"
+            + "it.next=function(){return rd.read();};"
+            + "it.return=function(v){end(r);return rd.cancel(v).then(function(){return {done:true,value:v};});};"
+            + "it.throw=function(e){end(r);return rd.cancel(e).then(function(){throw e;});};"
+            + "it[Symbol.asyncIterator]=function(){return it;};return it;};}"
+            + "}"
+            + "var wrapResp=function(resp,r){"
+            + "if(!resp||!resp.body){end(r);return;}"
+            + "own(resp.body,r);r.state='body';"
+            + "var names=['json','text','arrayBuffer','blob','formData','bytes'];"
+            + "for(var i=0;i<names.length;i++){(function(n){var orig=resp[n];if(typeof orig!=='function')return;"
+            + "resp[n]=function(){r.tracked=true;note(r);var out;try{out=orig.apply(resp,arguments);}catch(e){end(r);throw e;}"
+            + "out.then(function(v){end(r);},function(){end(r);});return out;};})(names[i]);}"
+            + "};"
+            + "if(window.fetch&&typeof window.fetch==='function'){var origFetch=window.fetch;"
+            + "window.fetch=function(){var r=begin();var p;try{p=origFetch.apply(this||window,arguments);}catch(e){end(r);throw e;}"
+            + "return p.then(function(resp){try{wrapResp(resp,r);}catch(e){end(r);}return resp;},function(e){end(r);throw e;});};}"
+            + "if(window.XMLHttpRequest&&window.XMLHttpRequest.prototype&&typeof window.XMLHttpRequest.prototype.send==='function'){"
+            + "var xp=window.XMLHttpRequest.prototype,origSend=xp.send;"
+            + "xp.send=function(){var r=begin();var self=this;try{self.addEventListener('progress',function(){note(r);});"
+            + "self.addEventListener('loadend',function(){end(r);});}catch(e){}"
+            + "try{return origSend.apply(self,arguments);}catch(e){end(r);throw e;}};}"
+            + "}catch(e){console.log('[TavernKeep] net hook error',e);}})();";
 
     private static final String BLOB_DOWNLOAD_JS = "(function(){try{if(window.__tkBlobHooked)return;window.__tkBlobHooked=1;var blobMap={};var origCreate=window.URL.createObjectURL;window.URL.createObjectURL=function(obj){var u=origCreate.call(this,obj);try{if(obj instanceof Blob)blobMap[u]=obj;}catch(e){}return u;};var origRevoke=window.URL.revokeObjectURL;window.URL.revokeObjectURL=function(u){try{delete blobMap[u];}catch(e){}return origRevoke.call(this,u);};function extOf(m){m=String(m||'').toLowerCase();if(m.indexOf('json')>=0)return '.json';if(m.indexOf('zip')>=0)return '.zip';if(m.indexOf('csv')>=0)return '.csv';if(m.indexOf('markdown')>=0)return '.md';if(m.indexOf('html')>=0)return '.html';if(m.indexOf('plain')>=0)return '.txt';if(m.indexOf('png')>=0)return '.png';if(m.indexOf('jpeg')>=0)return '.jpg';if(m.indexOf('svg')>=0)return '.svg';if(m.indexOf('pdf')>=0)return '.pdf';return '';}function nameOf(a,b){var n='';try{n=String(a.getAttribute('download')||'');}catch(e){}if(!n&&a&&a.download)n=String(a.download);n=n.trim();if(!n)n='tavernium-'+Date.now();if(n.indexOf('.')<0)n+=extOf(b&&b.type);return n;}function send(a,b){if(!b)return false;var n=nameOf(a,b);var m=b.type||'application/octet-stream';try{window.__tkLastBlob={name:n,mime:m,size:b.size,ts:Date.now()};}catch(e){}var fr=new FileReader();fr.onload=function(){try{var s=String(fr.result||'');var i=s.indexOf(',');if(i<0)return;if(window.TavernKeep&&window.TavernKeep.saveBlob)bridge.saveBlob(n,m,s.slice(i+1));}catch(e){}};fr.onerror=function(){console.error('[tk] blob read failed');};fr.readAsDataURL(b);return true;}function handle(a,ev){if(!a)return false;var h='';try{h=String(a.href||'');}catch(e){}if(h.slice(0,5)!=='blob:')return false;var has=false;try{has=a.hasAttribute('download');}catch(e){}if(!has&&!a.download)return false;if(ev){ev.preventDefault();ev.stopPropagation();}var b=null;try{b=blobMap[h];}catch(e){}if(b){send(a,b);return true;}try{fetch(h).then(function(r){return r.blob();}).then(function(x){send(a,x);}).catch(function(){});}catch(e){}return true;}var proto=window.HTMLAnchorElement&&HTMLAnchorElement.prototype;if(proto&&proto.click){var oc=proto.click;proto.click=function(){try{if(handle(this,null))return;}catch(e){}return oc.apply(this,arguments);};}document.addEventListener('click',function(e){var path=null;try{path=e.composedPath?e.composedPath():null;}catch(x){}var a=null;if(path){for(var i=0;i<path.length;i++){var n=path[i];if(n&&n.tagName&&String(n.tagName).toUpperCase()==='A'){a=n;break;}}}if(!a){var t=e.target;a=t&&t.closest?t.closest('a'):null;}if(a)handle(a,e);},true);console.log('[TavernKeep] blob download hook v2');}catch(e){console.log('[TavernKeep] blob hook error',e);}})();";
 
-    /** 两段脚本合并成一次 evaluateJavascript，把跨进程 IPC 次数减半。 */
+    /** 把心跳、网络生命周期、下载与错误脚本合并成一次 evaluateJavascript，减少跨进程 IPC。 */
     /**
      * JS 错误捕获：页面里未处理的异常、Promise rejection 以及**资源加载失败**转发到
      * console.error，由 onConsoleMessage 收进日志——SillyTavern 前端报错时不用连电脑看控制台。
@@ -99,12 +213,13 @@ public class MainActivity extends Activity {
      */
     private static final String JS_ERROR_HOOK = "(function(){try{if(window.__tkErrHooked)return;window.__tkErrHooked=1;var n=0,t=0;function r(m){var now=Date.now();if(now-t>1000){n=0;t=now;}if(++n>5)return;console.error('[tk-js] '+m);}function dg(el){try{var s=el.tagName||'?';if(el.id)s+='#'+el.id;var c=el.className;if(typeof c==='string'&&c.trim())s+='.'+c.trim().split(' ').slice(0,3).join('.');var p=el.parentElement;if(!p)return s+'{detached}';var ps=p.tagName;if(p.id)ps+='#'+p.id;var pc=p.className;if(typeof pc==='string'&&pc.trim())ps+='.'+pc.trim().split(' ').slice(0,2).join('.');return s+' in '+ps}catch(e){return '?'}}window.addEventListener('error',function(e){var x=e.target;if(x&&(x.src||x.href)){try{if(x.tagName==='IMG'){if(x.naturalWidth===1){return;}if(x.hasAttribute&&x.hasAttribute('src')){var _s=x.getAttribute('src');if(_s!==null&&String(_s).trim()===''){return;}}}}catch(_e0){}var u=String(x.src||x.href);if(u.length>110)u=u.slice(0,107)+'...';var h=String(x.outerHTML||'');if(h.length>130)h=h.slice(0,130)+'...';r('resource failed: '+(x.tagName||'?')+' '+u+' | el='+dg(x)+' | connected='+(x.isConnected===false?'no':'yes')+' | html='+h);return;}r((e.message||'error')+' @ '+(e.filename||'?')+':'+(e.lineno||0));},true);window.addEventListener('unhandledrejection',function(e){var y=e.reason;r('unhandled rejection: '+(y&&y.message?y.message:String(y)));});}catch(e){}})();";
 
-    private static final String INJECT_JS = HEARTBEAT_JS + BLOB_DOWNLOAD_JS + JS_ERROR_HOOK;
+    private static final String INJECT_JS = HEARTBEAT_JS + NET_LIFECYCLE_JS + BLOB_DOWNLOAD_JS + JS_ERROR_HOOK;
 
     private static final long HEARTBEAT_INTERVAL_MS = 30000L;
-    private static final long NET_WAKELOCK_MS = 60000L;
+    /** 唤醒锁时长 120s：给后台心跳 30s（页面定时器可能被节流到 1 分钟）留出两次续期余量。 */
+    private static final long NET_WAKELOCK_MS = 120000L;
     /** 唤醒锁剩余时间还超过该值时不重复 acquire/release，减少抖动。 */
-    private static final long NET_WAKELOCK_RENEW_MS = 30000L;
+    private static final long NET_WAKELOCK_RENEW_MS = 60000L;
 
     private static final String EMPTY = "";
     private static final String DEFAULT_SERVER_URL = "";
@@ -998,7 +1113,7 @@ public class MainActivity extends Activity {
         return FRAME_RATE_HOOK_JS + "window.__tkMinFrameInterval=" + intervalMs + ";";
     }
 
-    /** 把两段注入脚本合并为一次 evaluateJavascript，减少跨进程 IPC。 */
+    /** 把心跳、网络生命周期、下载与错误脚本合并为一次 evaluateJavascript，减少跨进程 IPC。 */
     private void injectScripts(WebView target) {
         if (target == null) {
             return;
@@ -1014,6 +1129,7 @@ public class MainActivity extends Activity {
                     .append("if(window.top!==window||location.origin!=='")
                     .append(UrlKit.originOf(this.serverUrl)).append("')return;")
                     .append("var bridge={noteNetActivity:function(){raw.noteNetActivity(token);},")
+                    .append("netIdle:function(){if(raw.netIdle)raw.netIdle(token);},")
                     .append("saveBlob:function(n,m,b){raw.saveBlob(token,n,m,b);},")
                     .append("replyReady:function(e){raw.replyReady(token,e);}};")
                     .append(INJECT_JS);
@@ -4216,6 +4332,16 @@ public class MainActivity extends Activity {
             mainActivity.acquireNetWakeLock();
         }
 
+        /** 页面所有在途请求已结束：立即释放按需唤醒锁，不必等它自然过期。 */
+        @JavascriptInterface
+        public void netIdle(String token) {
+            MainActivity mainActivity = this.activity;
+            if (mainActivity == null || !mainActivity.isTrustedPage(token)) {
+                return;
+            }
+            mainActivity.releaseNetWakeLock();
+        }
+
         @JavascriptInterface
         public void replyReady(final String token, final String event) {
             final MainActivity current = this.activity;
@@ -4270,6 +4396,7 @@ public class MainActivity extends Activity {
                 }
                 this.netWakeLock.acquire(NET_WAKELOCK_MS);
                 this.netWakeLockExpiry = now + NET_WAKELOCK_MS;
+                PerfLog.i(TAG, "net wake lock acquired/renewed " + (NET_WAKELOCK_MS / 1000L) + "s");
             }
         } catch (Exception unused) {
         }
@@ -4280,6 +4407,7 @@ public class MainActivity extends Activity {
             if (this.netWakeLock != null && this.netWakeLock.isHeld()) {
                 try {
                     this.netWakeLock.release();
+                    PerfLog.i(TAG, "net wake lock released");
                 } catch (Exception ignored) {
                 }
             }

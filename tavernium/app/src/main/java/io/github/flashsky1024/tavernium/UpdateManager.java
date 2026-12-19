@@ -41,7 +41,7 @@ import java.util.Locale;
  *     {
  *       "versionName": "1.8.17",
  *       "versionCode": 29,
- *       "url": "https://update.nandflash.wiki/apps/tavernium/tavernium-release-1.8.17.apk",
+ *       "url": "https://download.li2kn.link/apps/tavernium/tavernium-release-1.8.17.apk",
  *       "size": 208510,
  *       "sha256": "…（可选，有就校验）",
  *       "date": "2026-10-22",
@@ -58,7 +58,7 @@ import java.util.Locale;
 public final class UpdateManager {
 
     /** 更新服务默认根地址；可在设置里覆盖（便于测试/自建镜像）。 */
-    public static final String DEFAULT_BASE = "https://update.nandflash.wiki";
+    public static final String DEFAULT_BASE = "https://download.li2kn.link";
     /**
      * 内置候选更新源，按顺序尝试。
      *
@@ -66,6 +66,7 @@ public final class UpdateManager {
      * 收不到更新（只能让用户手动重装）。保留多个候选，任意一个可用就能继续升级。</p>
      */
     public static final String[] DEFAULT_BASES = {
+            "https://download.li2kn.link",
             "https://update.nandflash.wiki",
             "https://update.tavermium.com",
     };

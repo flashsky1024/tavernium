@@ -24,6 +24,9 @@ if (!seedPath) {
 const seedCode = fs.readFileSync(seedPath, 'utf8');
 
 // ---- 模拟浏览器环境 ----
+// 本机定时器粒度可能比 16ms 粗（Windows 常见 ~15.6ms，setTimeout(16) 实测会到 ~31ms）。
+// 先校准一个能模拟 ~60fps 的延迟，否则探针测出的 fps 会被宿主机拉低，误判为探针故障。
+let frameDelay = 16;
 const rafTimers = new Map();
 let rafSeq = 1;
 let rafCalls = 0;               // 被请求的帧回调总数（用于判断占空比）
@@ -36,7 +39,7 @@ win.requestAnimationFrame = function (cb) {
     rafTimers.set(id, setTimeout(() => {
         rafTimers.delete(id);
         cb(win.performance.now());
-    }, 16));
+    }, frameDelay));
     return id;
 };
 win.cancelAnimationFrame = function (id) {
@@ -55,7 +58,7 @@ if (!seedCode.includes('__tkPerfSeeded')) {
 }
 // PerformanceObserver 在 node 里不存在，脚本内部 try/catch 会吞掉——正好验证健壮性
 // eslint-disable-next-line no-eval
-eval(seedCode);
+// （脚本在 main 里完成定时器校准后再执行）
 
 let passed = 0;
 let failed = 0;
@@ -70,7 +73,29 @@ function check(name, ok, extra) {
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+/** 测出本机 setTimeout(0) 的真实最小间隔，再选一个让模拟帧间隔接近 16ms 的延迟。 */
+function calibrateFrameDelay() {
+    return new Promise((resolve) => {
+        const n = 8;
+        let i = 0;
+        const t0 = process.hrtime.bigint();
+        function step() {
+            if (++i >= n) {
+                const perTickMs = Number(process.hrtime.bigint() - t0) / 1e6 / n;
+                resolve(Math.min(16, Math.max(1, Math.round(16 - perTickMs))));
+                return;
+            }
+            setTimeout(step, 0);
+        }
+        setTimeout(step, 0);
+    });
+}
+
 (async function main() {
+    frameDelay = await calibrateFrameDelay();
+    // eslint-disable-next-line no-eval
+    eval(seedCode);
+
     console.log('\n--- 探针已安装（__tkPerfSeeded=' + win.__tkPerfSeeded + '）---');
     check('幂等守卫已置位', win.__tkPerfSeeded === 1);
 

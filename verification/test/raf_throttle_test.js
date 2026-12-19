@@ -21,7 +21,10 @@ if (!hookPath) {
 }
 const hookCode = fs.readFileSync(hookPath, 'utf8');
 
-// ---- 模拟浏览器环境：rAF 每 16ms 触发一次（60fps） ----
+// ---- 模拟浏览器环境：rAF 约每 16ms 触发一次（60fps） ----
+// Windows 等平台的定时器分辨率可能是 15.6ms，直接 setTimeout(cb, 16) 会实际变成 ~31ms。
+// 先测一次本机 setTimeout(0) 的实际间隔，再反推延迟，保证模拟出来的是 ~60fps。
+let frameDelay = 16;
 const rafTimers = new Map();
 let rafSeq = 1;
 const win = {};
@@ -31,7 +34,7 @@ win.requestAnimationFrame = function (cb) {
     rafTimers.set(id, setTimeout(() => {
         rafTimers.delete(id);
         cb(win.performance.now());
-    }, 16));
+    }, frameDelay));
     return id;
 };
 win.cancelAnimationFrame = function (id) {
@@ -49,7 +52,7 @@ if (!hookCode.includes('__tkRafHooked')) {
     process.exit(2);
 }
 // eslint-disable-next-line no-eval
-eval(hookCode);
+// （脚本在 main 里完成定时器校准后再执行）
 
 // ---- 断言工具 ----
 let passed = 0;
@@ -67,6 +70,24 @@ function section(name) {
     console.log('\n--- ' + name + ' ---');
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** 测出本机 setTimeout(0) 的真实最小间隔，再选一个让模拟帧间隔接近 16ms 的延迟。 */
+function calibrateFrameDelay() {
+    return new Promise((resolve) => {
+        const n = 8;
+        let i = 0;
+        const t0 = process.hrtime.bigint();
+        function step() {
+            if (++i >= n) {
+                const perTickMs = Number(process.hrtime.bigint() - t0) / 1e6 / n;
+                resolve(Math.min(16, Math.max(1, Math.round(16 - perTickMs))));
+                return;
+            }
+            setTimeout(step, 0);
+        }
+        setTimeout(step, 0);
+    });
+}
 
 /** 自续帧循环：在回调里再次请求 rAF，模拟真实动画/渲染循环。 */
 function runLoop(ms) {
@@ -86,6 +107,10 @@ function runLoop(ms) {
 }
 
 (async function main() {
+    frameDelay = await calibrateFrameDelay();
+    // eslint-disable-next-line no-eval
+    eval(hookCode);
+
     // 1) 默认（未设置间隔）：应完全透传，帧率仍是 60fps
     section('默认不限制（__tkMinFrameInterval 未设置）');
     const baseFrames = await runLoop(320);

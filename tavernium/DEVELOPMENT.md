@@ -104,6 +104,8 @@ Linux 可继续使用 `bash verification/run_verify.sh`，或直接运行 Python
 
 虽然两者都使用 debug 签名，密钥口令相同并不代表证书相同。按当前配置直接在本机出包，会使用本机证书，不能覆盖由原证书签名的安装版本。保留原有应用数据的覆盖升级需要原 keystore；本轮没有替换签名、卸载应用或安装测试包。
 
+**后续（2026-12-20）**：原 debug keystore 已找回并放入被 `.gitignore` 忽略的 `keystore/tavernium-debug.keystore`（证书 SHA-256 `35fdb2af…fcf8`，与旧 debug 版一致）。`app/build.gradle` 的 debug 签名配置在检测到该文件时自动启用，debug 2.1.5 已用它签名发布，可覆盖 2.1.2/2.1.3-debug 并保留数据。
+
 ## 接口依据
 
 - [SillyTavern 官方扩展事件说明](https://docs.sillytavern.app/for-contributors/writing-extensions/#events)

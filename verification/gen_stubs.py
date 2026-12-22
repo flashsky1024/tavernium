@@ -1379,7 +1379,7 @@ for rel, body in FILES.items():
 
 # BuildConfig 由 AGP 生成，桩里按 app/build.gradle 的真实版本号合成
 _ver_name, _ver_code = read_app_version()
-_build_config = os.path.join(OUT, "wiki", "nandflash", "tavernkeep", "BuildConfig.java")
+_build_config = os.path.join(OUT, "io", "github", "flashsky1024", "tavernium", "BuildConfig.java")
 os.makedirs(os.path.dirname(_build_config), exist_ok=True)
 with open(_build_config, "w", encoding="utf-8") as f:
     f.write("""package io.github.flashsky1024.tavernium;

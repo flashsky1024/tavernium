@@ -26,6 +26,51 @@ final class TextKit {
     }
 
     /**
+     * 拼进 {@code evaluateJavascript} 的字符串字面量，用单引号包裹。
+     *
+     * <p>反斜杠和单引号必须转义，否则页面给的 blob URL 或文件名能把注入脚本提前截断；
+     * 换行与 U+2028/U+2029 在 JS 字符串里也是非法的。尖括号转成 {@code \x3c}
+     * 是便宜的第二道保险。</p>
+     */
+    static String jsQuote(String s) {
+        if (s == null) {
+            return "''";
+        }
+        StringBuilder b = new StringBuilder(s.length() + 16);
+        b.append('\'');
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            switch (c) {
+                case '\\':
+                    b.append("\\\\");
+                    break;
+                case '\'':
+                    b.append("\\'");
+                    break;
+                case '\n':
+                    b.append("\\n");
+                    break;
+                case '\r':
+                    b.append("\\r");
+                    break;
+                case '\u2028':
+                    b.append("\\u2028");
+                    break;
+                case '\u2029':
+                    b.append("\\u2029");
+                    break;
+                case '<':
+                    b.append("\\x3c");
+                    break;
+                default:
+                    b.append(c);
+            }
+        }
+        b.append('\'');
+        return b.toString();
+    }
+
+    /**
      * 文件名消毒：只保留基名，去掉路径分隔符、控制字符与 Windows/Android 都不接受的字符，
      * 并防止 "." / ".." 这类名字。
      *

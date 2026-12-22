@@ -4,7 +4,7 @@
 
 Tavernium 不是又一个 AI 聊天应用，它更像一个转接头：酒馆还是你原来那个酒馆，服务器那边什么都不用改，Tavernium 只负责补上手机浏览器做不到的四件事。
 
-你的角色卡和聊天记录都还在你自己的服务器上。应用没有任何第三方库，也没有广告和统计 SDK，安装包只有 227 KB。代码以 [AGPL-3.0](https://www.gnu.org/licenses/agpl-3.0.html) 开源，协议细节见文末。
+你的角色卡和聊天记录都还在你自己的服务器上。应用没有任何第三方库，也没有广告和统计 SDK，安装包约 252 KB。代码以 [AGPL-3.0](https://www.gnu.org/licenses/agpl-3.0.html) 开源，协议细节见文末。
 
 ## 和用手机浏览器有什么不同
 
@@ -111,6 +111,12 @@ login.microsoftonline.com  appleid.apple.com
 - 只在**主页面跳转**时放行。这些页面拿不到 `TavernKeep` 原生接口——接口按文档来源开关，只有酒馆自己的页面才有
 - 其他站外链接仍然交给系统浏览器，这条没变
 
+**Passkey 用不了。** Cloudflare Access 支持用 Passkey（指纹 / 面容）登录，但这项能力在 WebView 里没有可用路径：WebAuthn 要求应用与登录域名双向声明（`assetlinks.json`），第三方站点不会为我们的签名做声明，请求会被服务端拒绝，改 UA 或加开关都绕不过去。
+
+页面提示「This browser does not support passkeys」时，点下面的「Back to sign in」或「Sign in another way」，改用邮箱验证码、Google 或其他方式登录——这些在应用内都能走完。如果站点只开了 Passkey，需要管理员在 Cloudflare Access 里补一种登录方式。
+
+应用检测到这句提示时会弹一次说明，不是每次刷新都弹。
+
 ### 导出文件
 
 在酒馆里导出的聊天记录等文件，会直接存进手机的「下载」文件夹，任何文件管理器都能找到。文件名里不能用的字符会被自动清理。
@@ -200,7 +206,7 @@ onCreate
 
 ## 代码结构
 
-14 个 Java 文件，共 7,734 行，零第三方依赖，只用 Android 框架 API 和 JDK。
+16 个 Java 文件，约 9,945 行，零第三方依赖，只用 Android 框架 API 和 JDK。
 
 | 文件 | 职责 |
 |---|---|
@@ -237,7 +243,7 @@ onCreate
 
 ```bash
 cd verification && python3 run_verify.py
-# 734 项 PASS，0 FAIL
+# 813 项 PASS，0 FAIL
 ```
 
 不需要 Android SDK，有 JDK、Node.js 和 Python 3 就能跑：
@@ -251,12 +257,12 @@ cd verification && python3 run_verify.py
 
 | 项 | 值 |
 |---|---|
-| 版本 | 2.0.11（versionCode 63） |
+| 版本 | 2.1.5（versionCode 72） |
 | 包名 | `io.github.flashsky1024.tavernium`（debug 版为 `io.github.flashsky1024.tavernium.debug`） |
 | 系统要求 | Android 7.0（API 24）及以上 |
 | targetSdk / compileSdk | 34 / 36 |
 | 语言 | Java 17 |
-| 安装包 | release 245,284 字节（约 240 KB），debug 1,148,814 字节（约 1.1 MB） |
+| 安装包 | release 252,336 字节（约 246 KB），debug 1,157,842 字节（约 1.1 MB） |
 | CPU 架构 | 不限，纯 Java，没有 native 库 |
 | 签名证书 | `CN=Tavernium, O=flashsky1024`，4096 位 RSA，有效期至 2054 年 |
 

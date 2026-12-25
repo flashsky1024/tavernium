@@ -17,6 +17,7 @@ public class UpdateManagerTest {
         testFormatSize();
         testReleaseLabel();
         testSha256Of();
+        testApkNameRoundTrip();
 
         System.out.println();
         System.out.println("========================================");
@@ -150,6 +151,44 @@ public class UpdateManagerTest {
         check("不存在的文件返回空串",
                 UpdateManager.sha256Of(new java.io.File("no-such-file-xyz")).isEmpty());
         check("null 返回空串", UpdateManager.sha256Of(null).isEmpty());
+    }
+
+    /**
+     * 落盘文件名经 install() 拼进 content:// URI，ApkProvider 再按 getLastPathSegment()
+     * （真机会百分号解码）找回文件：两边必须是同一个名字，且不能被 ApkProvider 拒绝。
+     */
+    private static void testApkNameRoundTrip() {
+        section("更新包文件名与 ApkProvider 往返一致");
+        UpdateManager.Release r = new UpdateManager.Release();
+        r.versionName = "1.8.32";
+        r.url = "https://x/apps/tavernkeep-debug-1.8.32.apk";
+        eq("纯 ASCII 名保持不变", "tavernkeep-debug-1.8.32.apk", UpdateManager.apkNameOf(r));
+        String[] urls = {
+                "https://x/apps/%E8%B0%83%E8%AF%95%E7%89%88.apk",
+                "https://x/apps/tavern%20keep%2B1.apk",
+                "https://x/apps/..%2F..%2Fevil.apk",
+                "https://x/apps/a..b.apk#frag",
+        };
+        StringBuilder bad = new StringBuilder();
+        for (String u : urls) {
+            r.url = u;
+            String name = UpdateManager.apkNameOf(r);
+            String decoded;
+            try {
+                decoded = java.net.URLDecoder.decode(name.replace("+", "%2B"), "UTF-8");
+            } catch (Exception e) {
+                decoded = null;
+            }
+            boolean ok = name.matches("[A-Za-z0-9._-]+") && name.endsWith(".apk")
+                    && !name.contains("..") && name.equals(decoded);
+            if (!ok) {
+                bad.append("\n      ").append(u).append(" -> ").append(name);
+            }
+        }
+        check("编码/越级名映射为安全名且解码后不变" + bad, bad.length() == 0);
+        r.url = "https://x/download";
+        r.versionName = "1.0 beta/2";
+        check("兜底名同样安全", UpdateManager.apkNameOf(r).matches("[A-Za-z0-9._-]+\\.apk"));
     }
 
     // ---------------- 断言辅助 ----------------

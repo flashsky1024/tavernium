@@ -19,6 +19,7 @@ function count(calls, kind) {
 function setup(origin, iframe, options) {
     options = options || {};
     const calls = [], listeners = new Map(), events = new Map();
+    const env = {fetchImpl: () => Promise.reject(new Error('offline'))};
     const document = {addEventListener(type, fn) { events.set(type, fn); }};
     function Blob() { this.type = 'text/plain'; }
     function FileReader() { this.readAsDataURL = () => { this.result = 'data:text/plain;base64,eA=='; this.onload(); }; }
@@ -40,9 +41,10 @@ function setup(origin, iframe, options) {
     if (options.TransformStream) window.TransformStream = options.TransformStream;
     window.top = iframe ? {} : window;
     const sandbox = {window, document, location: {origin}, Blob, FileReader,
+        fetch: (...args) => env.fetchImpl(...args),
         console: {log() {}, error() {}}, setTimeout, clearTimeout, Date: options.Date || Date};
     vm.runInNewContext(script, sandbox);
-    return {window, calls, events, listeners, Blob, sandbox,
+    return {window, calls, events, listeners, Blob, env, sandbox,
         reinject() { vm.runInNewContext(script, sandbox); }};
 }
 function makeClock(start) {
@@ -69,6 +71,31 @@ function makeClock(start) {
     check('回复提醒沿用同一页面凭证', JSON.stringify(s.calls[2]) === JSON.stringify(['reply', token, '1']));
     check('凭证与 facade 不暴露到 window', !Object.values(s.window).includes(token) && !('bridge' in s.window));
     check('保活脚本可正常执行', s.window.__tkHb === 1 && s.window.__tkRafHooked === 1 && s.window.__tkNetHooked === 1);
+
+    // 下载钩子：只接管 blob:/data:，其余交还 DownloadListener。
+    {
+        function click(href, download) {
+            const seen = {prevented: false};
+            s.events.get('click')({target: {closest: () => ({download, href})},
+                preventDefault() { seen.prevented = true; }, stopPropagation() { seen.prevented = true; }});
+            return seen;
+        }
+        const tick = () => new Promise(resolve => setImmediate(resolve));
+        const before = s.calls.length;
+        check('http(s) 下载交还 WebView DownloadListener', !click('https://tavern.example.com/export.json', 'a.json').prevented);
+        check('交还的下载不走 saveBlob', s.calls.length === before);
+        s.env.fetchImpl = () => Promise.resolve({blob: () => Promise.resolve(new s.Blob())});
+        check('data: 下载由钩子接管', click('data:text/plain;base64,eA==', 'inline.txt').prevented);
+        await tick(); await tick();
+        check('data: 下载经 saveBlob 落盘', JSON.stringify(s.calls[s.calls.length - 1])
+            === JSON.stringify(['blob', token, 'inline.txt', 'text/plain', 'eA==']));
+        let unhandled = 0;
+        process.on('unhandledRejection', () => { unhandled++; });
+        s.env.fetchImpl = () => Promise.reject(new Error('revoked'));
+        click('blob:gone', 'gone.txt');
+        await tick(); await tick();
+        check('blob 回退 fetch 失败不产生未处理 rejection', unhandled === 0);
+    }
 
     // 1. 长流式 fetch：旧实现只在 open 时 acquire 60 秒锁，流式超过 60 秒即掉锁。
     //    现在由原生 30 秒心跳触发 __tkHbPing 续锁，数据经过 TransformStream 也续锁，

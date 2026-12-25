@@ -25,6 +25,7 @@ public final class UrlKitCompatTest {
         trustedOrigins();
         loginHosts();
         sameSite();
+        downloadNames();
         System.out.println("PASSED: " + passed + " FAILED: 0");
     }
 
@@ -279,6 +280,32 @@ public final class UrlKitCompatTest {
         check("带凭据的地址只取主机",
                 "auth.example.com".equals(
                         UrlKit.normalizeLoginHost("https://u:p@auth.example.com/x")));
+    }
+
+    /** Content-Disposition（RFC 6266 / 5987）与 URL 回退的文件名解析。 */
+    private static void downloadNames() {
+        check("filename* 按 UTF-8 百分号解码", "角色.png".equals(TextKit.guessFileName(
+                "https://a.com/dl", "attachment; filename*=UTF-8''%E8%A7%92%E8%89%B2.png", null)));
+        check("filename* 优先于 filename", "角.png".equals(TextKit.guessFileName("https://a.com/dl",
+                "attachment; filename=\"fallback.png\"; filename*=UTF-8''%E8%A7%92.png", null)));
+        check("filename* 带语言标签", "中.txt".equals(TextKit.guessFileName(
+                "https://a.com/dl", "attachment; filename*=utf-8'zh'%E4%B8%AD.txt", null)));
+        check("filename* 按声明字符集解码", "café.txt".equals(TextKit.guessFileName(
+                "https://a.com/dl", "attachment; filename*=ISO-8859-1''caf%E9.txt", null)));
+        check("filename* 字符集无效时回退 filename", "ok.txt".equals(TextKit.guessFileName(
+                "https://a.com/dl", "attachment; filename*=bogus''x.txt; filename=ok.txt", null)));
+        check("引号内分号不截断", "a;b.txt".equals(TextKit.guessFileName(
+                "https://a.com/dl", "attachment; filename=\"a;b.txt\"", null)));
+        check("引号内转义", "a\"b.txt".equals(TextKit.guessFileName(
+                "https://a.com/dl", "attachment; filename=\"a\\\"b.txt\"", null)));
+        check("无引号 filename 到分号为止", "plain.txt".equals(TextKit.guessFileName(
+                "https://a.com/dl", "attachment; filename=plain.txt; size=3", null)));
+        check("URL 回退解码末段", "角色.png".equals(TextKit.guessFileName(
+                "https://a.com/files/%E8%A7%92%E8%89%B2.png?x=1", null, null)));
+        check("URL 末段畸形百分号保留原样", "100%zz.png".equals(TextKit.guessFileName(
+                "https://a.com/files/100%zz.png", null, null)));
+        check("URL 回退加号不当空格", "a+b.png".equals(TextKit.guessFileName(
+                "https://a.com/a+b.png", null, null)));
     }
 
     private static void check(String name, boolean value) {

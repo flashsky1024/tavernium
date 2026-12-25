@@ -98,6 +98,8 @@ final class IdleController {
     /** 提示当前是否可见（可见才需要算熄灭倒计时）。 */
     private boolean idleHintsVisible = false;
     private float idleDownRawY = 0f;
+    /** 单指手势进行中；第二根手指落下即作废，直到下一次 ACTION_DOWN。 */
+    private boolean idleGestureActive = false;
     private float idleUnlockDistancePx = 0f;
 
     /** 触摸后提示亮起的时长；到点自动全黑。 */
@@ -193,13 +195,29 @@ final class IdleController {
         return handleTouch(event.getActionMasked(), event.getRawY());
     }
 
+    /** 同 MotionEvent.ACTION_POINTER_DOWN / ACTION_POINTER_UP。 */
+    private static final int ACTION_POINTER_DOWN = 5;
+    private static final int ACTION_POINTER_UP = 6;
+
+    /**
+     * getRawY() 只读 0 号指针，第一指抬起后第二指会顶替它，两指不动也能凑出位移；
+     * 所以只认全程单指的手势，多指一出现就按取消处理。
+     */
     boolean handleTouch(int action, float rawY) {
         if (activity == null) return false;
+        if (action != MotionEvent.ACTION_DOWN && !this.idleGestureActive) return true;
         switch (action) {
             case MotionEvent.ACTION_DOWN:
+                this.idleGestureActive = true;
                 this.idleDownRawY = rawY;
                 wakeIdleHints();
                 setIdleProgress(0f);
+                return true;
+            case ACTION_POINTER_DOWN:
+            case ACTION_POINTER_UP:
+                this.idleGestureActive = false;
+                setIdleProgress(0f);
+                scheduleIdleHide();
                 return true;
             case MotionEvent.ACTION_MOVE:
                 // 屏幕坐标向下为正，向上滑得正值
@@ -207,6 +225,7 @@ final class IdleController {
                         / this.idleUnlockDistancePx);
                 return true;
             case MotionEvent.ACTION_UP:
+                this.idleGestureActive = false;
                 updateIdleProgress((this.idleDownRawY - rawY)
                         / this.idleUnlockDistancePx);
                 if (this.idleProgress >= 1f) {
@@ -217,6 +236,7 @@ final class IdleController {
                 }
                 return true;
             case MotionEvent.ACTION_CANCEL:
+                this.idleGestureActive = false;
                 setIdleProgress(0f);
                 scheduleIdleHide();
                 return true;
